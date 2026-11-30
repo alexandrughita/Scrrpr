@@ -24,6 +24,7 @@ import {
   isBursaExcludedListing,
   normalizeCanonicalUrl,
   normalizeContact,
+  normalizeRomanianCityName,
   sanitizeErrorMessage,
   stripDiacritics,
 } from "./parser";
@@ -94,11 +95,22 @@ function normalizeFilterText(val: string): string {
   return stripDiacritics(val).toLowerCase().trim();
 }
 
+export interface BursaV1StoreSnapshot {
+  listings: BursaListingRecord[];
+  changes: BursaChangeEvent[];
+  runs: BursaRunRecord[];
+}
+
+export interface BursaV1StoreOptions {
+  onPersist?: (snapshot: BursaV1StoreSnapshot) => void | Promise<void>;
+}
+
 export class BursaV1Store {
   private readonly dataDir: string;
   private readonly listingsFile: string;
   private readonly changesFile: string;
   private readonly runsFile: string;
+  private readonly onPersist?: (snapshot: BursaV1StoreSnapshot) => void | Promise<void>;
 
   private listingsById = new Map<string, BursaListingRecord>();
   private idBySourceListingId = new Map<string, string>();
@@ -107,8 +119,9 @@ export class BursaV1Store {
   private runs: BursaRunRecord[] = [];
   private readonly maxRunsHistory = 200;
 
-  constructor(dataDir = path.join(process.cwd(), "data")) {
+  constructor(dataDir = path.join(process.cwd(), "data"), options?: BursaV1StoreOptions) {
     this.dataDir = dataDir;
+    this.onPersist = options?.onPersist;
     this.listingsFile = path.join(dataDir, "bursa_v1_listings.json");
     this.changesFile = path.join(dataDir, "bursa_v1_changes.json");
     this.runsFile = path.join(dataDir, "bursa_v1_runs.json");
@@ -138,13 +151,20 @@ export class BursaV1Store {
           this.listingsById.clear();
           this.idBySourceListingId.clear();
           this.idByCanonicalUrl.clear();
+          let migratedCities = false;
           for (const item of parsed as BursaListingRecord[]) {
             if (!item || typeof item.id !== "string" || typeof item.source_listing_id !== "string") continue;
             const normalizedUrl = normalizeCanonicalUrl(item.source_url);
+            const normalizedLoc = cloneLocation(item.location || { city: null, county: null, raw: null });
+            if (normalizedLoc.city) {
+              const cleanCity = normalizeRomanianCityName(normalizedLoc.city);
+              if (cleanCity !== normalizedLoc.city) migratedCities = true;
+              normalizedLoc.city = cleanCity;
+            }
             const record: BursaListingRecord = {
               ...item,
               source_url: normalizedUrl || item.source_url,
-              location: cloneLocation(item.location || { city: null, county: null, raw: null }),
+              location: normalizedLoc,
               contact: cloneContact(item.contact || { phone: null, normalized_phone: null }),
             };
             this.listingsById.set(record.id, record);
@@ -152,6 +172,14 @@ export class BursaV1Store {
             if (normalizedUrl) {
               this.idByCanonicalUrl.set(normalizedUrl, record.id);
             }
+          }
+          if (migratedCities) {
+            this.atomicWriteJson(
+              this.listingsFile,
+              Array.from(this.listingsById.values()).sort(
+                (a, b) => b.last_updated_at.localeCompare(a.last_updated_at) || a.id.localeCompare(b.id)
+              )
+            );
           }
         }
       }
@@ -184,13 +212,95 @@ export class BursaV1Store {
     }
   }
 
-  private persistAll(): void {
-    const listingsArray = Array.from(this.listingsById.values()).sort((a, b) =>
-      b.last_updated_at.localeCompare(a.last_updated_at) || a.id.localeCompare(b.id)
+  public exportSnapshot(): BursaV1StoreSnapshot {
+    const listings = Array.from(this.listingsById.values()).sort(
+      (a, b) => b.last_updated_at.localeCompare(a.last_updated_at) || a.id.localeCompare(b.id)
     );
-    this.atomicWriteJson(this.listingsFile, listingsArray);
-    this.atomicWriteJson(this.changesFile, this.changes);
-    this.atomicWriteJson(this.runsFile, this.runs.slice(-this.maxRunsHistory));
+    return {
+      listings,
+      changes: [...this.changes],
+      runs: this.runs.slice(-this.maxRunsHistory),
+    };
+  }
+
+  public importSnapshot(snapshot: {
+    listings: Array<Omit<BursaListingRecord, "status"> & { status: string }>;
+    changes: Array<Omit<BursaChangeEvent, "field"> & { field: string }>;
+    runs: Array<Omit<BursaRunRecord, "outcome"> & { outcome: string }>;
+  }): void {
+    this.listingsById.clear();
+    this.idBySourceListingId.clear();
+    this.idByCanonicalUrl.clear();
+
+    for (const item of snapshot.listings) {
+      if (!item || typeof item.id !== "string" || typeof item.source_listing_id !== "string") continue;
+      const normalizedUrl = normalizeCanonicalUrl(item.source_url);
+      const normalizedLoc = cloneLocation(item.location || { city: null, county: null, raw: null });
+      if (normalizedLoc.city) {
+        normalizedLoc.city = normalizeRomanianCityName(normalizedLoc.city);
+      }
+      const record: BursaListingRecord = {
+        ...item,
+        status: (item.status as BursaListingStatus) || "unknown",
+        source_url: normalizedUrl || item.source_url,
+        location: normalizedLoc,
+        contact: cloneContact(item.contact || { phone: null, normalized_phone: null }),
+      };
+      this.listingsById.set(record.id, record);
+      this.idBySourceListingId.set(record.source_listing_id, record.id);
+      if (normalizedUrl) {
+        this.idByCanonicalUrl.set(normalizedUrl, record.id);
+      }
+    }
+
+    this.changes = snapshot.changes.map((c) => ({
+      id: c.id,
+      listing_id: c.listing_id,
+      source_listing_id: c.source_listing_id,
+      field: c.field as BursaChangeField,
+      old_value: c.old_value,
+      new_value: c.new_value,
+      detected_at: c.detected_at,
+    }));
+
+    this.runs = snapshot.runs
+      .map((r) => ({
+        run_id: r.run_id,
+        started_at: r.started_at,
+        finished_at: r.finished_at,
+        outcome: r.outcome as BursaRunRecord["outcome"],
+        sweep_completed: r.sweep_completed,
+        pages_scanned: r.pages_scanned,
+        listings_discovered: r.listings_discovered,
+        new_count: r.new_count,
+        changed_count: r.changed_count,
+        unchanged_count: r.unchanged_count,
+        inactivated_count: r.inactivated_count,
+        removed_count: r.removed_count,
+        error_summary: r.error_summary,
+      }))
+      .sort((a, b) => a.started_at.localeCompare(b.started_at))
+      .slice(-this.maxRunsHistory);
+  }
+
+  private notifyPersist(): void {
+    if (!this.onPersist) return;
+    try {
+      const snapshot = this.exportSnapshot();
+      Promise.resolve(this.onPersist(snapshot)).catch((err) => {
+        console.warn(`[BURSA_V1_STORE] DB persist hook failed: ${sanitizeErrorMessage(err)}`);
+      });
+    } catch (err) {
+      console.warn(`[BURSA_V1_STORE] DB persist hook error: ${sanitizeErrorMessage(err)}`);
+    }
+  }
+
+  private persistAll(): void {
+    const snapshot = this.exportSnapshot();
+    this.atomicWriteJson(this.listingsFile, snapshot.listings);
+    this.atomicWriteJson(this.changesFile, snapshot.changes);
+    this.atomicWriteJson(this.runsFile, snapshot.runs);
+    this.notifyPersist();
   }
 
   private createChangeEvent(
@@ -454,6 +564,7 @@ export class BursaV1Store {
         this.runs = this.runs.slice(-this.maxRunsHistory);
       }
       this.atomicWriteJson(this.runsFile, this.runs);
+      this.notifyPersist();
       return failedRun;
     }
 
@@ -683,12 +794,14 @@ export class BursaV1Store {
     const offset = (filters.page - 1) * filters.per_page;
     const pageItems = filtered.slice(offset, offset + filters.per_page);
 
-    const data: BursaApiListingDTO[] = pageItems.map((rec) => ({
-      ...rec,
-      location: cloneLocation(rec.location),
-      contact: cloneContact(rec.contact),
-      changes: this.getChangesForRecord(rec),
-    }));
+    const data: BursaApiListingDTO[] = pageItems.map((rec) => {
+      const { contact: _omitContact, ...rest } = rec;
+      return {
+        ...rest,
+        location: cloneLocation(rec.location),
+        changes: this.getChangesForRecord(rec),
+      };
+    });
 
     return {
       data,
@@ -710,10 +823,10 @@ export class BursaV1Store {
       if (mappedId) record = this.listingsById.get(mappedId);
     }
     if (!record) return null;
+    const { contact: _omitContact, ...rest } = record;
     return {
-      ...record,
+      ...rest,
       location: cloneLocation(record.location),
-      contact: cloneContact(record.contact),
       changes: this.getChangesForRecord(record),
     };
   }

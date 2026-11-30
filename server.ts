@@ -14,6 +14,19 @@ import https from "https";
 import { BursaV1Store } from "./src/bursa/store";
 import { BursaScraperService } from "./src/bursa/scraper";
 import { createBursaV1Router } from "./src/bursa/router";
+import { requireAuth, type AuthRequest } from "./src/middleware/auth.ts";
+import {
+  clearAllSavedProfilesInDb,
+  deleteSavedProfilesByKeysInDb,
+  insertMissingSavedProfilesInDb,
+  loadAllSavedProfilesFromDb,
+  loadBursaV1SnapshotFromDb,
+  loadCrawlerStateFromDb,
+  persistBursaV1SnapshotToDb,
+  saveCrawlerStateToDb,
+  upsertSavedProfilesInDb,
+  type SavedProfileRecord,
+} from "./src/db/profiles.ts";
 
 // Lazy initialization of Gemini client to comply with best practices
 let aiClient: GoogleGenAI | null = null;
@@ -3351,6 +3364,7 @@ async function startServer() {
       const responseData = await scrapeListingFullDetails(url, false);
 
       // Heal saved profile if it exists with an incomplete/generic description or truncated title
+      await ensureProfilesHydratedFromDb().catch(() => {});
       const normKey = normalizeLink(url);
       const existingProfile = normKey ? savedProfilesMap.get(normKey) : undefined;
       if (existingProfile && !responseData.isExpired) {
@@ -3388,7 +3402,7 @@ async function startServer() {
         }
         if (updatedExisting) {
           existingProfile.lastUpdatedAt = Date.now();
-          persistSavedProfiles();
+          persistSavedProfiles(normKey ? [normKey] : undefined);
         }
       }
 
@@ -3570,7 +3584,7 @@ async function startServer() {
   const PROFILES_DIR = path.join(process.cwd(), "data");
   const PROFILES_FILE = path.join(PROFILES_DIR, "saved_profiles.json");
 
-  // Ensure data directory exists
+  // Ensure data directory exists (used as optional initial seed source & unit-test compatible backup)
   if (!fs.existsSync(PROFILES_DIR)) {
     try {
       fs.mkdirSync(PROFILES_DIR, { recursive: true });
@@ -3580,8 +3594,83 @@ async function startServer() {
   }
 
   const savedProfilesMap = new Map<string, SavedProfile>();
+  const MAX_DATABASE_PROFILES = 10000;
 
-  function loadSavedProfiles() {
+  let profilesHydratedFromDb = false;
+  let profilesHydrationPromise: Promise<void> | null = null;
+  let dbSyncChain: Promise<void> = Promise.resolve();
+
+  function toSavedProfileRecord(
+    profileKey: string,
+    p: SavedProfile,
+    userId?: number | null
+  ): SavedProfileRecord {
+    const cleanPhone = getNormalizedPhone(p);
+    return {
+      profileKey,
+      id: String(p.id || profileKey),
+      adId: p.adId,
+      title: p.title || "Fără titlu",
+      link: p.link || "",
+      image: p.image || "",
+      images: Array.isArray(p.images) ? p.images : p.image ? [p.image] : [],
+      location: p.location || "",
+      category: p.category,
+      date: p.date,
+      description: p.description,
+      price: p.price || "N/A",
+      phoneNumber: p.phoneNumber,
+      revealedPhone: p.revealedPhone,
+      normalizedPhone: cleanPhone || undefined,
+      phoneImage: p.phoneImage,
+      author: p.author,
+      source: p.source || "bursaplacerilor",
+      savedAt: typeof p.savedAt === "number" ? p.savedAt : Date.now(),
+      lastUpdatedAt: typeof p.lastUpdatedAt === "number" ? p.lastUpdatedAt : Date.now(),
+      status: p.status === "expired" ? "expired" : "active",
+      lastCheckedStatus: p.lastCheckedStatus,
+      notes: p.notes,
+      changeHistory: p.changeHistory,
+      locationHistory: p.locationHistory?.map((h) => ({
+        location: h.location,
+        detectedAt: h.detectedAt,
+        adId: h.adId,
+        link: h.link,
+        title: h.title,
+      })),
+      userId,
+    };
+  }
+
+  function fromSavedProfileRecord(r: SavedProfileRecord): SavedProfile {
+    return {
+      id: r.id || r.profileKey,
+      adId: r.adId,
+      title: r.title,
+      link: r.link,
+      image: r.image,
+      images: r.images || [],
+      location: r.location,
+      category: r.category,
+      date: r.date,
+      description: r.description,
+      price: r.price,
+      phoneNumber: r.phoneNumber,
+      revealedPhone: r.revealedPhone,
+      phoneImage: r.phoneImage,
+      author: r.author,
+      source: r.source,
+      savedAt: r.savedAt,
+      lastUpdatedAt: r.lastUpdatedAt,
+      status: r.status,
+      lastCheckedStatus: r.lastCheckedStatus,
+      notes: r.notes,
+      changeHistory: r.changeHistory,
+      locationHistory: r.locationHistory,
+    };
+  }
+
+  function loadSeedProfilesFromDiskIntoMemory() {
     try {
       if (fs.existsSync(PROFILES_FILE)) {
         const raw = fs.readFileSync(PROFILES_FILE, "utf-8");
@@ -3591,12 +3680,13 @@ async function startServer() {
           const seenPhones = new Set<string>();
           for (const item of list) {
             if (isExcludedListing(item)) continue;
-            if (item.revealedPhone) item.revealedPhone = item.revealedPhone.replace(/\s+/g, '');
-            if (item.phoneNumber && /\d/.test(item.phoneNumber)) item.phoneNumber = item.phoneNumber.replace(/\s+/g, '');
-            
+            if (item.revealedPhone) item.revealedPhone = item.revealedPhone.replace(/\s+/g, "");
+            if (item.phoneNumber && /\d/.test(item.phoneNumber)) {
+              item.phoneNumber = item.phoneNumber.replace(/\s+/g, "");
+            }
+
             const cleanPhone = getNormalizedPhone(item);
             if (cleanPhone && seenPhones.has(cleanPhone)) {
-              // skip duplicate phone in saved archive
               continue;
             }
             if (cleanPhone) seenPhones.add(cleanPhone);
@@ -3604,49 +3694,157 @@ async function startServer() {
             const key = normalizeLink(item.link) || String(item.id || item.adId);
             savedProfilesMap.set(key, item);
           }
-          console.log(`[STORAGE] Loaded ${savedProfilesMap.size} clean saved profiles from disk (excluded trans & duplicate phones).`);
-          persistSavedProfiles();
+          console.log(
+            `[STORAGE] Loaded ${savedProfilesMap.size} clean seed profiles into memory (awaiting lazy Cloud SQL hydration).`
+          );
         }
       }
     } catch (err: any) {
-      console.warn("[STORAGE] Error loading saved profiles:", err.message);
+      console.warn("[STORAGE] Error reading seed profiles JSON:", err.message);
     }
   }
 
-  const MAX_DATABASE_PROFILES = 5000;
+  function enforceMaxProfilesCapacity(): string[] {
+    let list = Array.from(savedProfilesMap.entries());
+    if (list.length <= MAX_DATABASE_PROFILES) return [];
+    list.sort(
+      ([, a], [, b]) => (b.lastUpdatedAt || b.savedAt || 0) - (a.lastUpdatedAt || a.savedAt || 0)
+    );
+    const kept = list.slice(0, MAX_DATABASE_PROFILES);
+    const prunedKeys = list.slice(MAX_DATABASE_PROFILES).map(([k]) => k);
+    savedProfilesMap.clear();
+    for (const [k, item] of kept) {
+      savedProfilesMap.set(k, item);
+    }
+    console.log(
+      `[STORAGE] Pruned ${prunedKeys.length} oldest profiles to maintain ${MAX_DATABASE_PROFILES} max database capacity.`
+    );
+    return prunedKeys;
+  }
 
-  function persistSavedProfiles() {
-    try {
-      let list = Array.from(savedProfilesMap.values());
-      // Sort newest first
-      list.sort((a, b) => (b.lastUpdatedAt || b.savedAt || 0) - (a.lastUpdatedAt || a.savedAt || 0));
+  function queueDbSync(task: () => Promise<void>): Promise<void> {
+    const run = dbSyncChain.then(task);
+    dbSyncChain = run.catch((err) => {
+      console.warn("[STORAGE] PostgreSQL sync warning:", err?.message || err);
+    });
+    return run;
+  }
 
-      // Strictly enforce MAX_DATABASE_PROFILES (5000)
-      if (list.length > MAX_DATABASE_PROFILES) {
-        const excess = list.length - MAX_DATABASE_PROFILES;
-        list = list.slice(0, MAX_DATABASE_PROFILES);
+  async function ensureProfilesHydratedFromDb(): Promise<void> {
+    if (profilesHydratedFromDb) return;
+    if (profilesHydrationPromise) return profilesHydrationPromise;
+
+    profilesHydrationPromise = (async () => {
+      const dbRows = await loadAllSavedProfilesFromDb();
+      if (dbRows.length > 0) {
         savedProfilesMap.clear();
-        for (const item of list) {
-          const key = normalizeLink(item.link) || String(item.id || item.adId);
+        const seenPhones = new Set<string>();
+        const ordered = [...dbRows].sort(
+          (a, b) => (b.lastUpdatedAt || b.savedAt || 0) - (a.lastUpdatedAt || a.savedAt || 0)
+        );
+        for (const row of ordered) {
+          const item = fromSavedProfileRecord(row);
+          if (isExcludedListing(item)) continue;
+          const cleanPhone = getNormalizedPhone(item);
+          if (cleanPhone && seenPhones.has(cleanPhone)) continue;
+          if (cleanPhone) seenPhones.add(cleanPhone);
+          const key = row.profileKey || normalizeLink(item.link) || String(item.id || item.adId);
           savedProfilesMap.set(key, item);
         }
-        console.log(`[STORAGE] Pruned ${excess} oldest profiles to maintain ${MAX_DATABASE_PROFILES} max database capacity.`);
+        const prunedKeys = enforceMaxProfilesCapacity();
+        if (prunedKeys.length > 0) {
+          await deleteSavedProfilesByKeysInDb(prunedKeys);
+        }
+        console.log(
+          `[STORAGE] Hydrated ${savedProfilesMap.size} saved profiles from PostgreSQL.`
+        );
+      } else if (savedProfilesMap.size > 0) {
+        const seedRecords = Array.from(savedProfilesMap.entries()).map(([k, p]) =>
+          toSavedProfileRecord(k, p)
+        );
+        await insertMissingSavedProfilesInDb(seedRecords);
+        console.log(
+          `[STORAGE] Seeded ${seedRecords.length} initial profiles into PostgreSQL.`
+        );
       }
+      profilesHydratedFromDb = true;
+    })().finally(() => {
+      profilesHydrationPromise = null;
+    });
 
-      const tempPath = `${PROFILES_FILE}.tmp`;
-      fs.writeFileSync(tempPath, JSON.stringify(list, null, 2), "utf-8");
-      fs.renameSync(tempPath, PROFILES_FILE);
-    } catch (err: any) {
-      console.warn("[STORAGE] Error saving profiles to disk:", err.message);
+    return profilesHydrationPromise;
+  }
+
+  async function syncSavedProfilesMutationToDb(options: {
+    upsertKeys?: string[];
+    deleteKeys?: string[];
+    clearAll?: boolean;
+    userId?: number | null;
+  }): Promise<void> {
+    const prunedKeys = enforceMaxProfilesCapacity();
+    const deleteSet = new Set<string>([...(options.deleteKeys || []), ...prunedKeys]);
+    const recordsToUpsert: SavedProfileRecord[] = [];
+    if (options.upsertKeys) {
+      for (const k of options.upsertKeys) {
+        const p = savedProfilesMap.get(k);
+        if (p && !deleteSet.has(k)) {
+          recordsToUpsert.push(toSavedProfileRecord(k, p, options.userId));
+        }
+      }
+    }
+
+    await queueDbSync(async () => {
+      if (options.clearAll) {
+        await clearAllSavedProfilesInDb();
+        return;
+      }
+      if (recordsToUpsert.length > 0) {
+        await upsertSavedProfilesInDb(recordsToUpsert);
+      }
+      if (deleteSet.size > 0) {
+        await deleteSavedProfilesByKeysInDb(Array.from(deleteSet));
+      }
+    });
+  }
+
+  function persistSavedProfiles(upsertKeys?: string[], deleteKeys?: string[], userId?: number | null) {
+    const prunedKeys = enforceMaxProfilesCapacity();
+    const allDeletes = [...(deleteKeys || []), ...prunedKeys];
+    const targetUpserts = upsertKeys ? upsertKeys.filter((k) => savedProfilesMap.has(k)) : [];
+
+    if (targetUpserts.length > 0 || allDeletes.length > 0) {
+      const records = targetUpserts.map((k) =>
+        toSavedProfileRecord(k, savedProfilesMap.get(k)!, userId)
+      );
+      void queueDbSync(async () => {
+        if (records.length > 0) {
+          await upsertSavedProfilesInDb(records);
+        }
+        if (allDeletes.length > 0) {
+          await deleteSavedProfilesByKeysInDb(allDeletes);
+        }
+      });
     }
   }
 
-  // Initial load
-  loadSavedProfiles();
+  // Initial synchronous seed read from local JSON in memory (no DB queries during startup)
+  loadSeedProfilesFromDiskIntoMemory();
+
+  // GET /api/auth/me - Verify authenticated Firebase user and return DB profile
+  app.get("/api/auth/me", requireAuth, (req: AuthRequest, res) => {
+    res.json({
+      authenticated: true,
+      user: req.dbUser || {
+        uid: req.user?.uid,
+        email: req.user?.email || "",
+      },
+    });
+  });
 
   // GET /api/saved-profiles - Search by phone number, text search, filter by status or source
-  app.get("/api/saved-profiles", (req, res) => {
+  app.get("/api/saved-profiles", requireAuth, async (req: AuthRequest, res) => {
     try {
+      await ensureProfilesHydratedFromDb();
       const { phone, q, source, status } = req.query;
       let results = Array.from(savedProfilesMap.values());
 
@@ -3654,11 +3852,13 @@ async function startServer() {
       if (phone && typeof phone === "string" && phone.trim()) {
         const queryDigits = cleanPhoneDigits(phone);
         if (queryDigits.length >= 2) {
-          results = results.filter(p => {
+          results = results.filter((p) => {
             const p1 = cleanPhoneDigits(p.revealedPhone);
             const p2 = cleanPhoneDigits(p.phoneNumber);
-            return (p1 && (p1.includes(queryDigits) || queryDigits.includes(p1))) ||
-                   (p2 && (p2.includes(queryDigits) || queryDigits.includes(p2)));
+            return (
+              (p1 && (p1.includes(queryDigits) || queryDigits.includes(p1))) ||
+              (p2 && (p2.includes(queryDigits) || queryDigits.includes(p2)))
+            );
           });
         }
       }
@@ -3666,29 +3866,30 @@ async function startServer() {
       // Keyword / text search in title, location, description, notes
       if (q && typeof q === "string" && q.trim()) {
         const qLower = q.toLowerCase().trim();
-        results = results.filter(p => 
-          (p.title && p.title.toLowerCase().includes(qLower)) ||
-          (p.location && p.location.toLowerCase().includes(qLower)) ||
-          (p.description && p.description.toLowerCase().includes(qLower)) ||
-          (p.notes && p.notes.toLowerCase().includes(qLower)) ||
-          (p.author && p.author.toLowerCase().includes(qLower)) ||
-          (p.revealedPhone && p.revealedPhone.includes(q)) ||
-          (p.phoneNumber && p.phoneNumber.includes(q))
+        results = results.filter(
+          (p) =>
+            (p.title && p.title.toLowerCase().includes(qLower)) ||
+            (p.location && p.location.toLowerCase().includes(qLower)) ||
+            (p.description && p.description.toLowerCase().includes(qLower)) ||
+            (p.notes && p.notes.toLowerCase().includes(qLower)) ||
+            (p.author && p.author.toLowerCase().includes(qLower)) ||
+            (p.revealedPhone && p.revealedPhone.includes(q)) ||
+            (p.phoneNumber && p.phoneNumber.includes(q))
         );
       }
 
       // Filter by source
       if (source && typeof source === "string" && source !== "all") {
-        results = results.filter(p => p.source === source);
+        results = results.filter((p) => p.source === source);
       }
 
       // Filter by status (active vs expired)
       if (status && typeof status === "string" && status !== "all") {
-        results = results.filter(p => p.status === status);
+        results = results.filter((p) => p.status === status);
       }
 
       // Always filter out trans, ts, trasexuala, pentru femei / doamne
-      results = results.filter(p => !isExcludedListing(p));
+      results = results.filter((p) => !isExcludedListing(p));
 
       // Strict phone deduplication for saved profiles
       const seenPhones = new Set<string>();
@@ -3709,24 +3910,26 @@ async function startServer() {
       res.json({
         profiles: results,
         total: results.length,
-        totalArchived: savedProfilesMap.size
+        totalArchived: savedProfilesMap.size,
       });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
   });
 
-  // POST /api/save-profiles - Save one or multiple profiles to persistent storage
-  app.post("/api/save-profiles", (req, res) => {
+  // POST /api/save-profiles - Save one or multiple profiles to persistent PostgreSQL storage
+  app.post("/api/save-profiles", requireAuth, async (req: AuthRequest, res) => {
     try {
+      await ensureProfilesHydratedFromDb();
       const { profiles, profile } = req.body;
-      const itemsToSave: any[] = Array.isArray(profiles) ? profiles : (profile ? [profile] : []);
+      const itemsToSave: any[] = Array.isArray(profiles) ? profiles : profile ? [profile] : [];
 
       if (itemsToSave.length === 0) {
         return res.status(400).json({ error: "No profile data provided to save." });
       }
 
       let savedCount = 0;
+      const touchedKeys = new Set<string>();
       const now = Date.now();
 
       for (const item of itemsToSave) {
@@ -3745,7 +3948,6 @@ async function startServer() {
             }
           }
           if (phoneConflictKey) {
-            // Update the existing profile rather than creating a duplicate phone entry
             const existing = savedProfilesMap.get(phoneConflictKey)!;
             existing.lastUpdatedAt = now;
             if (item.description && item.description.length > (existing.description || "").length) {
@@ -3755,6 +3957,7 @@ async function startServer() {
               existing.images = item.images;
               existing.image = item.images[0];
             }
+            touchedKeys.add(phoneConflictKey);
             savedCount++;
             continue;
           }
@@ -3763,11 +3966,16 @@ async function startServer() {
         const key = normalizeLink(item.link) || String(item.id || item.adId);
         const existing = savedProfilesMap.get(key);
 
-        const images = (item.images && item.images.length > 0)
-          ? item.images
-          : (existing?.images && existing.images.length > 0)
-            ? existing.images
-            : (item.image ? [item.image] : (existing?.image ? [existing.image] : []));
+        const images =
+          item.images && item.images.length > 0
+            ? item.images
+            : existing?.images && existing.images.length > 0
+              ? existing.images
+              : item.image
+                ? [item.image]
+                : existing?.image
+                  ? [existing.image]
+                  : [];
 
         // Detect phone number if valid 07...
         let initialPhone = item.revealedPhone || existing?.revealedPhone;
@@ -3775,19 +3983,22 @@ async function startServer() {
           initialPhone = item.phoneNumber;
         }
         if (initialPhone) {
-          initialPhone = initialPhone.replace(/\s+/g, '');
+          initialPhone = initialPhone.replace(/\s+/g, "");
         }
 
-        const cleanedPhoneNumber = (item.phoneNumber || existing?.phoneNumber || "Click to reveal").replace(/\s+/g, '');
+        const cleanedPhoneNumber = (item.phoneNumber || existing?.phoneNumber || "Click to reveal").replace(
+          /\s+/g,
+          ""
+        );
 
         const itemLocation = (item.location || existing?.location || "Locație nespecificată").trim();
         const existingLocation = existing?.location?.trim();
         const hasLocationChanged = Boolean(
-          existingLocation && 
-          itemLocation && 
-          existingLocation !== "Locație nespecificată" && 
-          itemLocation !== "Locație nespecificată" && 
-          existingLocation.toLowerCase() !== itemLocation.toLowerCase()
+          existingLocation &&
+            itemLocation &&
+            existingLocation !== "Locație nespecificată" &&
+            itemLocation !== "Locație nespecificată" &&
+            existingLocation.toLowerCase() !== itemLocation.toLowerCase()
         );
 
         const locationHistory = existing?.locationHistory ? [...existing.locationHistory] : [];
@@ -3796,30 +4007,36 @@ async function startServer() {
             location: existingLocation,
             detectedAt: existing?.savedAt || now,
             link: existing?.link,
-            title: existing?.title
+            title: existing?.title,
           });
         }
-        if (hasLocationChanged && (!locationHistory.length || locationHistory[locationHistory.length - 1].location.toLowerCase() !== itemLocation.toLowerCase())) {
+        if (
+          hasLocationChanged &&
+          (!locationHistory.length ||
+            locationHistory[locationHistory.length - 1].location.toLowerCase() !== itemLocation.toLowerCase())
+        ) {
           locationHistory.push({
             location: itemLocation,
             detectedAt: now,
             link: item.link || existing?.link,
-            title: item.title || existing?.title
+            title: item.title || existing?.title,
           });
         }
 
-        const changeHistory = existing?.changeHistory ? [...existing.changeHistory] : [{ date: now, change: 'Added to archive' }];
+        const changeHistory = existing?.changeHistory
+          ? [...existing.changeHistory]
+          : [{ date: now, change: "Added to archive" }];
         if (hasLocationChanged) {
           changeHistory.unshift({
             date: now,
-            change: `Location changed from "${existingLocation}" to "${itemLocation}"`
+            change: `Location changed from "${existingLocation}" to "${itemLocation}"`,
           });
         }
 
         let itemDescription = item.description || existing?.description || "";
         if (
           (!itemDescription || itemDescription.startsWith("Anunț publicat pe BursaPlacerilor.com")) &&
-          (item.source === 'bursaplacerilor' || item.link?.includes("bursaplacerilor"))
+          (item.source === "bursaplacerilor" || item.link?.includes("bursaplacerilor"))
         ) {
           const cachedBursa = bursaDetailCache.get(item.link);
           if (cachedBursa?.desc) {
@@ -3832,7 +4049,7 @@ async function startServer() {
           adId: item.adId || existing?.adId || extractAdId(item.link) || undefined,
           title: item.title || existing?.title || "Fără titlu",
           link: item.link || existing?.link || "",
-          image: item.image || existing?.image || (images[0] || ""),
+          image: item.image || existing?.image || images[0] || "",
           images,
           location: itemLocation,
           date: item.date || existing?.date || "",
@@ -3842,25 +4059,39 @@ async function startServer() {
           revealedPhone: initialPhone,
           phoneImage: item.phoneImage || existing?.phoneImage,
           author: item.author || existing?.author,
-          source: item.source || existing?.source || (item.link?.includes("bursaplacerilor") ? 'bursaplacerilor' : (item.link?.includes("inspector") ? 'inspector' : (item.link?.includes("nimfomane") ? 'nimfomane' : 'publi24'))),
+          source:
+            item.source ||
+            existing?.source ||
+            (item.link?.includes("bursaplacerilor")
+              ? "bursaplacerilor"
+              : item.link?.includes("inspector")
+                ? "inspector"
+                : item.link?.includes("nimfomane")
+                  ? "nimfomane"
+                  : "publi24"),
           savedAt: existing?.savedAt || now,
           lastUpdatedAt: now,
-          status: existing?.status || 'active',
-          lastCheckedStatus: existing?.lastCheckedStatus || 'Saved in archive',
+          status: existing?.status || "active",
+          lastCheckedStatus: existing?.lastCheckedStatus || "Saved in archive",
           notes: item.notes !== undefined ? item.notes : existing?.notes,
           changeHistory,
-          locationHistory: locationHistory.length > 0 ? locationHistory : undefined
+          locationHistory: locationHistory.length > 0 ? locationHistory : undefined,
         };
 
         savedProfilesMap.set(key, savedItem);
+        touchedKeys.add(key);
         savedCount++;
       }
 
-      persistSavedProfiles();
+      await syncSavedProfilesMutationToDb({
+        upsertKeys: Array.from(touchedKeys),
+        userId: req.dbUser?.id ?? null,
+      });
+
       res.json({
         success: true,
         savedCount,
-        totalArchived: savedProfilesMap.size
+        totalArchived: savedProfilesMap.size,
       });
     } catch (err: any) {
       console.error("[STORAGE] Save error:", err.message);
@@ -3869,8 +4100,9 @@ async function startServer() {
   });
 
   // POST /api/update-profile - Live re-scrape & update profile with latest data
-  app.post("/api/update-profile", async (req, res) => {
+  app.post("/api/update-profile", requireAuth, async (req: AuthRequest, res) => {
     try {
+      await ensureProfilesHydratedFromDb();
       const { url, id, notes, onlyNotes } = req.body;
       const targetUrl = url || (id ? savedProfilesMap.get(id)?.link : null);
 
@@ -3885,7 +4117,11 @@ async function startServer() {
       if (onlyNotes && existing) {
         existing.notes = notes;
         existing.lastUpdatedAt = Date.now();
-        persistSavedProfiles();
+        const existingKey = savedProfilesMap.has(key) ? key : String(id);
+        await syncSavedProfilesMutationToDb({
+          upsertKeys: [existingKey],
+          userId: req.dbUser?.id ?? null,
+        });
         return res.json({ success: true, profile: existing, message: "Notes updated" });
       }
 
@@ -3919,38 +4155,43 @@ async function startServer() {
 
       // Check if ad expired or returned 404
       if (is404 || detailData?.isExpired) {
-        const expiredProfile: SavedProfile = existing ? {
-          ...existing,
-          status: 'expired',
-          lastCheckedStatus: 'Ad expired / removed from website',
-          lastUpdatedAt: now,
-          changeHistory: [
-            { date: now, change: 'Checked ad: Ad is no longer active (expired or removed).' },
-            ...(existing.changeHistory || [])
-          ].slice(0, 20)
-        } : {
-          id: key,
-          title: "Anunț expirat",
-          link: targetUrl,
-          image: "",
-          location: "",
-          phoneNumber: "",
-          savedAt: now,
-          lastUpdatedAt: now,
-          status: 'expired',
-          lastCheckedStatus: 'Ad expired / removed (404)',
-          changeHistory: [{ date: now, change: 'Checked: 404 / Expired' }]
-        };
+        const expiredProfile: SavedProfile = existing
+          ? {
+              ...existing,
+              status: "expired",
+              lastCheckedStatus: "Ad expired / removed from website",
+              lastUpdatedAt: now,
+              changeHistory: [
+                { date: now, change: "Checked ad: Ad is no longer active (expired or removed)." },
+                ...(existing.changeHistory || []),
+              ].slice(0, 20),
+            }
+          : {
+              id: key,
+              title: "Anunț expirat",
+              link: targetUrl,
+              image: "",
+              location: "",
+              phoneNumber: "",
+              savedAt: now,
+              lastUpdatedAt: now,
+              status: "expired",
+              lastCheckedStatus: "Ad expired / removed (404)",
+              changeHistory: [{ date: now, change: "Checked: 404 / Expired" }],
+            };
 
         savedProfilesMap.set(key, expiredProfile);
-        persistSavedProfiles();
+        await syncSavedProfilesMutationToDb({
+          upsertKeys: [key],
+          userId: req.dbUser?.id ?? null,
+        });
 
         return res.json({
           success: true,
           profile: expiredProfile,
-          status: 'expired',
-          changes: ['Ad is no longer active on website (expired or deleted)'],
-          message: 'Ad has expired or was removed from website.'
+          status: "expired",
+          changes: ["Ad is no longer active on website (expired or deleted)"],
+          message: "Ad has expired or was removed from website.",
         });
       }
 
@@ -3970,10 +4211,13 @@ async function startServer() {
         changes.push(`Price updated: ${existing.price} -> ${detailData.price}`);
       }
 
-      if (detailData.location && existing?.location && 
-          detailData.location !== existing.location && 
-          detailData.location !== "Locație nespecificată" && 
-          existing.location !== "Locație nespecificată") {
+      if (
+        detailData.location &&
+        existing?.location &&
+        detailData.location !== existing.location &&
+        detailData.location !== "Locație nespecificată" &&
+        existing.location !== "Locație nespecificată"
+      ) {
         changes.push(`Location changed from "${existing.location}" to "${detailData.location}"`);
       }
 
@@ -3992,17 +4236,20 @@ async function startServer() {
           location: existing.location,
           detectedAt: existing.savedAt || now,
           link: targetUrl,
-          title: existing.title
+          title: existing.title,
         });
       }
-      if (detailData.location && 
-          detailData.location !== "Locație nespecificată" && 
-          (!locationHistory.length || locationHistory[locationHistory.length - 1].location.toLowerCase() !== detailData.location.toLowerCase())) {
+      if (
+        detailData.location &&
+        detailData.location !== "Locație nespecificată" &&
+        (!locationHistory.length ||
+          locationHistory[locationHistory.length - 1].location.toLowerCase() !== detailData.location.toLowerCase())
+      ) {
         locationHistory.push({
           location: detailData.location,
           detectedAt: now,
           link: targetUrl,
-          title: detailData.title || existing?.title
+          title: detailData.title || existing?.title,
         });
       }
 
@@ -4011,37 +4258,48 @@ async function startServer() {
         adId: existing?.adId || extractAdId(targetUrl) || undefined,
         title: detailData.title || existing?.title || "Anunț",
         link: targetUrl,
-        image: detailData.image || (newImages[0] || existing?.image || ""),
-        images: newImages.length > 0 ? newImages : (existing?.images || []),
+        image: detailData.image || newImages[0] || existing?.image || "",
+        images: newImages.length > 0 ? newImages : existing?.images || [],
         location: finalLocation,
         date: detailData.date || existing?.date || "",
         description: detailData.description || existing?.description || "",
-        phoneNumber: (detailData.phone || existing?.phoneNumber || "Click to reveal").replace(/\s+/g, ''),
-        revealedPhone: (detailData.phone || existing?.revealedPhone || "").replace(/\s+/g, '') || undefined,
+        phoneNumber: (detailData.phone || existing?.phoneNumber || "Click to reveal").replace(/\s+/g, ""),
+        revealedPhone: (detailData.phone || existing?.revealedPhone || "").replace(/\s+/g, "") || undefined,
         phoneImage: detailData.phoneImage || existing?.phoneImage,
         author: existing?.author,
-        source: existing?.source || (targetUrl.includes("bursaplacerilor") ? 'bursaplacerilor' : (targetUrl.includes("inspector") ? 'inspector' : (targetUrl.includes("nimfomane") ? 'nimfomane' : 'publi24'))),
+        source:
+          existing?.source ||
+          (targetUrl.includes("bursaplacerilor")
+            ? "bursaplacerilor"
+            : targetUrl.includes("inspector")
+              ? "inspector"
+              : targetUrl.includes("nimfomane")
+                ? "nimfomane"
+                : "publi24"),
         savedAt: existing?.savedAt || now,
         lastUpdatedAt: now,
-        status: 'active',
+        status: "active",
         lastCheckedStatus: `Active - verified at ${new Date(now).toLocaleTimeString()}`,
         notes: notes !== undefined ? notes : existing?.notes,
         changeHistory: [
           { date: now, change: changes.join(" | ") },
-          ...(existing?.changeHistory || [])
+          ...(existing?.changeHistory || []),
         ].slice(0, 20),
-        locationHistory: locationHistory.length > 0 ? locationHistory : undefined
+        locationHistory: locationHistory.length > 0 ? locationHistory : undefined,
       };
 
       savedProfilesMap.set(key, updatedProfile);
-      persistSavedProfiles();
+      await syncSavedProfilesMutationToDb({
+        upsertKeys: [key],
+        userId: req.dbUser?.id ?? null,
+      });
 
       res.json({
         success: true,
         profile: updatedProfile,
-        status: 'active',
+        status: "active",
         changes,
-        message: 'Profile successfully updated with latest data from website!'
+        message: "Profile successfully updated with latest data from website!",
       });
     } catch (err: any) {
       console.error("[UPDATE PROFILE] Error:", err.message);
@@ -4050,14 +4308,15 @@ async function startServer() {
   });
 
   // DELETE /api/saved-profiles - Remove profile or clear all
-  app.delete("/api/saved-profiles/:id?", (req, res) => {
+  app.delete("/api/saved-profiles/:id?", requireAuth, async (req: AuthRequest, res) => {
     try {
+      await ensureProfilesHydratedFromDb();
       const id = req.params.id || req.query.id || req.query.url;
       const { clearAll } = req.body || {};
 
       if (clearAll) {
         savedProfilesMap.clear();
-        persistSavedProfiles();
+        await syncSavedProfilesMutationToDb({ clearAll: true });
         return res.json({ success: true, message: "Archive cleared", totalArchived: 0 });
       }
 
@@ -4066,18 +4325,22 @@ async function startServer() {
       }
 
       const key = normalizeLink(id) || id;
+      const deletedKeys: string[] = [];
       let deleted = savedProfilesMap.delete(key);
-      if (!deleted) {
+      if (deleted) {
+        deletedKeys.push(key);
+      } else {
         for (const [k, v] of savedProfilesMap.entries()) {
           if (v.id === id || v.link === id || normalizeLink(v.link) === normalizeLink(id)) {
             savedProfilesMap.delete(k);
+            deletedKeys.push(k);
             deleted = true;
             break;
           }
         }
       }
 
-      persistSavedProfiles();
+      await syncSavedProfilesMutationToDb({ deleteKeys: deletedKeys });
       res.json({ success: true, deleted, totalArchived: savedProfilesMap.size });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
@@ -4087,7 +4350,7 @@ async function startServer() {
   // ==========================================
   // BURSA PLĂCERILOR WEEKLY AUTO-CRAWLER ENGINE
   // ==========================================
-  const CRAWLER_STATE_FILE = path.join(PROFILES_DIR, "bursa_crawler_state.json");
+  const CRAWLER_STATE_KEY = "bursa_weekly";
   const CRAWLER_WEEK_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
   interface CrawlerLogEntry {
@@ -4118,7 +4381,11 @@ async function startServer() {
   function isGenericOrEmptyDescription(desc?: string): boolean {
     if (!desc) return true;
     const d = desc.trim();
-    return d.length < 10 || d.includes("publicat pe BursaPlacerilor") || d.includes("No detailed description found");
+    return (
+      d.length < 10 ||
+      d.includes("publicat pe BursaPlacerilor") ||
+      d.includes("No detailed description found")
+    );
   }
 
   class BursaWeeklyCrawler {
@@ -4127,27 +4394,107 @@ async function startServer() {
     private isRunning = false;
     private isEnriching = false;
     private timerInterval: NodeJS.Timeout | null = null;
+    private stateHydratedFromDb = false;
+    private stateHydrationPromise: Promise<void> | null = null;
+    private stateSaveChain: Promise<void> = Promise.resolve();
 
     constructor() {
-      this.state = this.loadState();
+      this.state = this.createDefaultState();
       this.initScheduler();
 
-      // Automatically launch/resume background crawl & description backfill on server boot
+      // Defer DB hydration and background tasks safely until after server startup
       setTimeout(() => {
-        try {
-          const missingDescCount = this.getMissingDescriptionsCount();
-          if (missingDescCount > 0 && !this.isEnriching) {
-            console.log(`[CRAWLER] Starting background real-description backfill for ${missingDescCount} Bursa profiles...`);
-            this.enrichMissingDescriptions();
-          }
-          if (this.state.enabled && savedProfilesMap.size < MAX_DATABASE_PROFILES && !this.isRunning) {
-            console.log(`[CRAWLER] Auto-starting weekly crawl on server launch (${savedProfilesMap.size}/${MAX_DATABASE_PROFILES} ads in DB)...`);
-            this.startCrawl(false);
-          }
-        } catch (e: any) {
-          console.warn("[CRAWLER] Auto-start error on boot:", e.message);
-        }
+        void this.bootAsync();
       }, 3500);
+    }
+
+    private createDefaultState(): BursaCrawlerState {
+      return {
+        enabled: true,
+        status: "idle",
+        lastRunStarted: null,
+        lastRunFinished: null,
+        nextRunScheduled: Date.now() + 60 * 1000,
+        currentPage: 1,
+        maxPages: 1200,
+        stats: {
+          totalPagesScanned: 0,
+          totalAdsFound: 0,
+          adsAdded: 0,
+          adsUpdated: 0,
+          adsExcluded: 0,
+        },
+        currentStatusMessage: "Programat pentru scanare săptămânală automată (la fiecare 7 zile).",
+        logs: [
+          {
+            timestamp: Date.now(),
+            message:
+              "Crawler inițializat: Scanare automată săptămânală activată (la 7 zile, max 10.000 anunțuri, fără trans/ts).",
+            type: "info",
+          },
+        ],
+      };
+    }
+
+    private async bootAsync() {
+      try {
+        await this.ensureStateHydrated();
+        const missingDescCount = this.getMissingDescriptionsCount();
+        if (missingDescCount > 0 && !this.isEnriching) {
+          console.log(
+            `[CRAWLER] Starting background real-description backfill for ${missingDescCount} Bursa profiles...`
+          );
+          void this.enrichMissingDescriptions();
+        }
+        if (this.state.enabled && savedProfilesMap.size < MAX_DATABASE_PROFILES && !this.isRunning) {
+          console.log(
+            `[CRAWLER] Auto-starting weekly crawl on server launch (${savedProfilesMap.size}/${MAX_DATABASE_PROFILES} ads in DB)...`
+          );
+          void this.startCrawl(false);
+        }
+      } catch (e: any) {
+        console.warn("[CRAWLER] Deferred DB boot warning:", e?.message || e);
+      }
+    }
+
+    public async ensureStateHydrated(): Promise<void> {
+      await ensureProfilesHydratedFromDb();
+      if (this.stateHydratedFromDb) return;
+      if (this.stateHydrationPromise) return this.stateHydrationPromise;
+
+      this.stateHydrationPromise = (async () => {
+        const saved = await loadCrawlerStateFromDb(CRAWLER_STATE_KEY);
+        if (saved) {
+          const normalizedStatus =
+            saved.status === "running" && !this.isRunning ? "idle" : saved.status;
+          const statusMsg =
+            saved.status === "running" && !this.isRunning
+              ? "Scanare pregătită pentru reluare."
+              : saved.currentStatusMessage;
+          this.state = {
+            enabled: saved.enabled,
+            status: normalizedStatus,
+            lastRunStarted: saved.lastRunStarted,
+            lastRunFinished: saved.lastRunFinished,
+            nextRunScheduled: saved.nextRunScheduled,
+            currentPage: saved.currentPage || 1,
+            maxPages: !saved.maxPages || saved.maxPages < 1200 ? 1200 : saved.maxPages,
+            stats: saved.stats || this.createDefaultState().stats,
+            currentStatusMessage: statusMsg,
+            logs: Array.isArray(saved.logs) ? saved.logs : [],
+          };
+        } else {
+          await saveCrawlerStateToDb({
+            key: CRAWLER_STATE_KEY,
+            ...this.state,
+          });
+        }
+        this.stateHydratedFromDb = true;
+      })().finally(() => {
+        this.stateHydrationPromise = null;
+      });
+
+      return this.stateHydrationPromise;
     }
 
     private needsDescriptionBackfill(p: SavedProfile): boolean {
@@ -4175,6 +4522,7 @@ async function startServer() {
       this.isEnriching = true;
 
       try {
+        await this.ensureStateHydrated();
         const targets: Array<{ key: string; link: string }> = [];
         for (const [key, p] of savedProfilesMap.entries()) {
           if (p.link && this.needsDescriptionBackfill(p)) {
@@ -4188,9 +4536,14 @@ async function startServer() {
           return;
         }
 
-        this.log(`Începem extragerea descrierilor reale complete pentru ${targets.length} anunțuri existente...`, "info");
+        this.log(
+          `Începem extragerea descrierilor reale complete pentru ${targets.length} anunțuri existente...`,
+          "info"
+        );
         let enriched = 0;
         let removedExcluded = 0;
+        let dirtyKeys: string[] = [];
+        let deletedKeys: string[] = [];
 
         for (let i = 0; i < targets.length; i++) {
           const { key, link } = targets[i];
@@ -4198,13 +4551,20 @@ async function startServer() {
           if (!existing || !this.needsDescriptionBackfill(existing)) continue;
 
           // Polite anti-block delay between detail requests (600ms - 1000ms)
-          await new Promise(r => setTimeout(r, 600 + Math.floor(Math.random() * 400)));
+          await new Promise((r) => setTimeout(r, 600 + Math.floor(Math.random() * 400)));
 
           try {
             const detail = await bursaplacerilor.fetchListingDetailDirect(link);
             if (detail) {
               let changed = false;
-              if (detail.title && (!existing.title || existing.title === "Anunț" || existing.title.endsWith("...") || existing.title.endsWith("…") || detail.title.length > existing.title.length)) {
+              if (
+                detail.title &&
+                (!existing.title ||
+                  existing.title === "Anunț" ||
+                  existing.title.endsWith("...") ||
+                  existing.title.endsWith("…") ||
+                  detail.title.length > existing.title.length)
+              ) {
                 existing.title = detail.title;
                 changed = true;
               }
@@ -4212,12 +4572,21 @@ async function startServer() {
                 existing.description = detail.desc;
                 changed = true;
               }
-              if (detail.images && detail.images.length > 0 && (!existing.images || existing.images.length < detail.images.length)) {
+              if (
+                detail.images &&
+                detail.images.length > 0 &&
+                (!existing.images || existing.images.length < detail.images.length)
+              ) {
                 existing.images = detail.images;
                 existing.image = detail.images[0];
                 changed = true;
               }
-              if (detail.location && (!existing.location || existing.location === "România" || (!existing.location.includes("Sector") && detail.location.includes("Sector")))) {
+              if (
+                detail.location &&
+                (!existing.location ||
+                  existing.location === "România" ||
+                  (!existing.location.includes("Sector") && detail.location.includes("Sector")))
+              ) {
                 existing.location = detail.location;
                 changed = true;
               }
@@ -4225,6 +4594,7 @@ async function startServer() {
               // Re-check exclusion now that we have the full real description
               if (isExcludedListing(existing)) {
                 savedProfilesMap.delete(key);
+                deletedKeys.push(key);
                 removedExcluded++;
                 continue;
               }
@@ -4235,17 +4605,27 @@ async function startServer() {
               } else {
                 existing.lastCheckedStatus = "Descriere completă (.anunt-desc)";
               }
+              dirtyKeys.push(key);
             }
           } catch {}
 
-          if ((i + 1) % 10 === 0) {
-            persistSavedProfiles();
+          if ((i + 1) % 10 === 0 && (dirtyKeys.length > 0 || deletedKeys.length > 0)) {
+            persistSavedProfiles(dirtyKeys, deletedKeys);
+            dirtyKeys = [];
+            deletedKeys = [];
           }
         }
 
-        persistSavedProfiles();
+        if (dirtyKeys.length > 0 || deletedKeys.length > 0) {
+          persistSavedProfiles(dirtyKeys, deletedKeys);
+        }
         this.persistState();
-        this.log(`Extragere descrieri finalizată: ${enriched} descrieri reale salvate${removedExcluded > 0 ? `, ${removedExcluded} anunțuri excluse eliminate` : ''}.`, "success");
+        this.log(
+          `Extragere descrieri finalizată: ${enriched} descrieri reale salvate${
+            removedExcluded > 0 ? `, ${removedExcluded} anunțuri excluse eliminate` : ""
+          }.`,
+          "success"
+        );
       } catch (err: any) {
         this.log(`Eroare la extragerea descrierilor reale: ${err.message}`, "warn");
       } finally {
@@ -4253,65 +4633,32 @@ async function startServer() {
       }
     }
 
-    private loadState(): BursaCrawlerState {
-      try {
-        if (fs.existsSync(CRAWLER_STATE_FILE)) {
-          const raw = fs.readFileSync(CRAWLER_STATE_FILE, "utf-8");
-          const parsed = JSON.parse(raw);
-          if (parsed && typeof parsed.enabled === "boolean") {
-            if (parsed.status === "running") {
-              parsed.status = "idle";
-              parsed.currentStatusMessage = "Scanare pregătită pentru reluare.";
-            }
-            if (!parsed.maxPages || parsed.maxPages < 400) {
-              parsed.maxPages = 400;
-            }
-            return parsed;
-          }
-        }
-      } catch (err: any) {
-        console.warn("[CRAWLER] Error reading state file:", err.message);
-      }
-
-      return {
-        enabled: true,
-        status: "idle",
-        lastRunStarted: null,
-        lastRunFinished: null,
-        nextRunScheduled: Date.now() + 60 * 1000,
-        currentPage: 1,
-        maxPages: 400,
-        stats: {
-          totalPagesScanned: 0,
-          totalAdsFound: 0,
-          adsAdded: 0,
-          adsUpdated: 0,
-          adsExcluded: 0
-        },
-        currentStatusMessage: "Programat pentru scanare săptămânală automată (la fiecare 7 zile).",
-        logs: [
-          {
-            timestamp: Date.now(),
-            message: "Crawler inițializat: Scanare automată săptămânală activată (la 7 zile, max 5.000 anunțuri, fără trans/ts).",
-            type: "info"
-          }
-        ]
-      };
-    }
-
     public persistState() {
-      try {
-        fs.writeFileSync(CRAWLER_STATE_FILE, JSON.stringify(this.state, null, 2), "utf-8");
-      } catch (err: any) {
-        console.warn("[CRAWLER] Error persisting crawler state:", err.message);
-      }
+      const snapshot = {
+        key: CRAWLER_STATE_KEY,
+        enabled: this.state.enabled,
+        status: this.state.status,
+        lastRunStarted: this.state.lastRunStarted,
+        lastRunFinished: this.state.lastRunFinished,
+        nextRunScheduled: this.state.nextRunScheduled,
+        currentPage: this.state.currentPage,
+        maxPages: this.state.maxPages,
+        stats: { ...this.state.stats },
+        currentStatusMessage: this.state.currentStatusMessage,
+        logs: [...this.state.logs],
+      };
+      this.stateSaveChain = this.stateSaveChain
+        .then(() => saveCrawlerStateToDb(snapshot))
+        .catch((err: any) => {
+          console.warn("[CRAWLER] Error persisting crawler state to PostgreSQL:", err?.message || err);
+        });
     }
 
     public log(message: string, type: "info" | "warn" | "error" | "success" = "info") {
       const entry: CrawlerLogEntry = {
         timestamp: Date.now(),
         message,
-        type
+        type,
       };
       this.state.logs.unshift(entry);
       if (this.state.logs.length > 80) {
@@ -4323,13 +4670,14 @@ async function startServer() {
     private initScheduler() {
       if (this.timerInterval) clearInterval(this.timerInterval);
       this.timerInterval = setInterval(() => {
+        if (!this.stateHydratedFromDb) return;
         if (!this.state.enabled) return;
         if (this.isRunning) return;
 
         const now = Date.now();
         if (now >= this.state.nextRunScheduled) {
           this.log("Declanșare automată programată la 7 zile...", "info");
-          this.startCrawl(false);
+          void this.startCrawl(false);
         }
       }, 30 * 1000);
     }
@@ -4344,8 +4692,8 @@ async function startServer() {
         databaseCapacity: {
           current: savedProfilesMap.size,
           max: MAX_DATABASE_PROFILES,
-          percent: Math.min(100, Number(((savedProfilesMap.size / MAX_DATABASE_PROFILES) * 100).toFixed(1)))
-        }
+          percent: Math.min(100, Number(((savedProfilesMap.size / MAX_DATABASE_PROFILES) * 100).toFixed(1))),
+        },
       };
     }
 
@@ -4386,7 +4734,7 @@ async function startServer() {
         return true;
       }
       if (!this.isRunning) {
-        this.startCrawl(true);
+        void this.startCrawl(true);
         return true;
       }
       return false;
@@ -4397,8 +4745,8 @@ async function startServer() {
         {
           timestamp: Date.now(),
           message: "Jurnal de activitate resetat.",
-          type: "info"
-        }
+          type: "info",
+        },
       ];
       this.persistState();
     }
@@ -4409,13 +4757,14 @@ async function startServer() {
         return;
       }
 
+      await this.ensureStateHydrated();
+
       this.isRunning = true;
       this.isPaused = false;
       this.state.status = "running";
       this.state.lastRunStarted = Date.now();
 
-      const maxPages = this.state.maxPages || 400;
-      // Resume from current page or restart from 1 if cycle was completed
+      const maxPages = this.state.maxPages || 1200;
       if (!this.state.currentPage || this.state.currentPage >= maxPages) {
         this.state.currentPage = 1;
         this.state.stats = {
@@ -4423,7 +4772,7 @@ async function startServer() {
           totalAdsFound: 0,
           adsAdded: 0,
           adsUpdated: 0,
-          adsExcluded: 0
+          adsExcluded: 0,
         };
       }
 
@@ -4449,27 +4798,35 @@ async function startServer() {
             }
 
             if (savedProfilesMap.size >= MAX_DATABASE_PROFILES) {
-              this.log(`Baza de date a atins capacitatea maximă de ${MAX_DATABASE_PROFILES} anunțuri. Finalizare ciclu scanare.`, "success");
+              this.log(
+                `Baza de date a atins capacitatea maximă de ${MAX_DATABASE_PROFILES} anunțuri. Finalizare ciclu scanare.`,
+                "success"
+              );
               break;
             }
 
             this.state.currentPage = page;
             this.state.currentStatusMessage = `Scanare pagina ${page} din ${maxPages} (Spațiere 2.2s - 3.5s anti-block)...`;
 
-            // Spaced crawl delay between pages (2.2s - 3.5s) to prevent IP rate-limiting
             const pageDelay = 2200 + Math.floor(Math.random() * 1300);
-            await new Promise(r => setTimeout(r, pageDelay));
+            await new Promise((r) => setTimeout(r, pageDelay));
 
             let pageResult;
             try {
               pageResult = await bursaplacerilor.fetchSingleRemotePage("", "", page);
             } catch (err: any) {
-              this.log(`Eroare temporară la descărcarea paginii ${page}: ${err.message}. Pauză de protecție 20s...`, "warn");
-              await new Promise(r => setTimeout(r, 20000));
+              this.log(
+                `Eroare temporară la descărcarea paginii ${page}: ${err.message}. Pauză de protecție 20s...`,
+                "warn"
+              );
+              await new Promise((r) => setTimeout(r, 20000));
               try {
                 pageResult = await bursaplacerilor.fetchSingleRemotePage("", "", page);
               } catch (retryErr: any) {
-                this.log(`Eșec reîncercare pagina ${page}: ${retryErr.message}. Trecem la pagina următoare.`, "error");
+                this.log(
+                  `Eșec reîncercare pagina ${page}: ${retryErr.message}. Trecem la pagina următoare.`,
+                  "error"
+                );
                 continue;
               }
             }
@@ -4477,7 +4834,10 @@ async function startServer() {
             if (!pageResult || !pageResult.cards || pageResult.cards.length === 0) {
               emptyPagesCount++;
               if (emptyPagesCount >= 3) {
-                this.log(`S-a ajuns la finalul listărilor Bursa Plăcerilor (3 pagini consecutive goale la pagina ${page}).`, "info");
+                this.log(
+                  `S-a ajuns la finalul listărilor Bursa Plăcerilor (3 pagini consecutive goale la pagina ${page}).`,
+                  "info"
+                );
                 break;
               }
               continue;
@@ -4492,16 +4852,16 @@ async function startServer() {
             let pageUpdated = 0;
             let pageExcluded = 0;
             const profilesToEnrich: Array<{ key: string; link: string }> = [];
+            const pageDirtyKeys = new Set<string>();
+            const pageDeletedKeys = new Set<string>();
 
             for (const card of pageResult.cards) {
-              // 1. Strict Exclusion: reject all trans, ts, transexuala, trasexuala, pentru femei / doamne
               if (isExcludedListing(card)) {
                 this.state.stats.adsExcluded++;
                 pageExcluded++;
                 continue;
               }
 
-              // 2. Strict Single Phone Policy
               const cleanPhone = getNormalizedPhone(card);
 
               if (cleanPhone) {
@@ -4514,11 +4874,15 @@ async function startServer() {
                 }
 
                 if (existingKey) {
-                  // Existing profile with this phone: update details without creating duplicate
                   const existing = savedProfilesMap.get(existingKey)!;
                   existing.lastUpdatedAt = Date.now();
                   existing.status = "active";
-                  if (card.location && (!existing.location || existing.location === "România" || (!existing.location.includes("Sector") && card.location.includes("Sector")))) {
+                  if (
+                    card.location &&
+                    (!existing.location ||
+                      existing.location === "România" ||
+                      (!existing.location.includes("Sector") && card.location.includes("Sector")))
+                  ) {
                     existing.location = card.location;
                   }
                   if (card.image && (!existing.images || existing.images.length === 0)) {
@@ -4528,19 +4892,19 @@ async function startServer() {
                   if (card.link && isGenericOrEmptyDescription(existing.description)) {
                     profilesToEnrich.push({ key: existingKey, link: card.link });
                   }
+                  pageDirtyKeys.add(existingKey);
                   this.state.stats.adsUpdated++;
                   pageUpdated++;
                   continue;
                 }
               }
 
-              // 3. New ad - ensure we don't exceed MAX_DATABASE_PROFILES (5000)
               if (savedProfilesMap.size >= MAX_DATABASE_PROFILES) {
                 continue;
               }
 
               const now = Date.now();
-              const profileId = card.id || `bp-${cleanPhone || ''}-${now}`;
+              const profileId = card.id || `bp-${cleanPhone || ""}-${now}`;
               const key = normalizeLink(card.link) || String(profileId);
 
               if (savedProfilesMap.has(key)) {
@@ -4550,6 +4914,7 @@ async function startServer() {
                 if (card.link && isGenericOrEmptyDescription(existing.description)) {
                   profilesToEnrich.push({ key, link: card.link });
                 }
+                pageDirtyKeys.add(key);
                 this.state.stats.adsUpdated++;
                 pageUpdated++;
                 continue;
@@ -4561,11 +4926,13 @@ async function startServer() {
                 title: card.title || "Anunț Bursa Plăcerilor",
                 link: card.link,
                 image: card.image || "",
-                images: card.images && card.images.length > 0 ? card.images : (card.image ? [card.image] : []),
+                images: card.images && card.images.length > 0 ? card.images : card.image ? [card.image] : [],
                 location: card.location || "România",
                 category: card.category || "",
                 date: card.date || "Recent",
-                description: card.description || `Anunț publicat pe BursaPlacerilor.com${cleanPhone ? ' • Tel: ' + cleanPhone : ''}`,
+                description:
+                  card.description ||
+                  `Anunț publicat pe BursaPlacerilor.com${cleanPhone ? " • Tel: " + cleanPhone : ""}`,
                 price: card.price || "N/A",
                 phoneNumber: card.phoneNumber || card.revealedPhone || cleanPhone || "",
                 revealedPhone: card.revealedPhone || card.phoneNumber || cleanPhone || undefined,
@@ -4573,10 +4940,11 @@ async function startServer() {
                 savedAt: now,
                 lastUpdatedAt: now,
                 status: "active",
-                lastCheckedStatus: "Verificat BursaPlacerilor Auto-Scan"
+                lastCheckedStatus: "Verificat BursaPlacerilor Auto-Scan",
               };
 
               savedProfilesMap.set(key, newProfile);
+              pageDirtyKeys.add(key);
               if (card.link && isGenericOrEmptyDescription(newProfile.description)) {
                 profilesToEnrich.push({ key, link: card.link });
               }
@@ -4588,17 +4956,26 @@ async function startServer() {
             for (const target of profilesToEnrich) {
               if (this.isPaused) break;
               try {
-                await new Promise(r => setTimeout(r, 550 + Math.floor(Math.random() * 400)));
+                await new Promise((r) => setTimeout(r, 550 + Math.floor(Math.random() * 400)));
                 const detail = await bursaplacerilor.fetchListingDetailDirect(target.link);
                 const stored = savedProfilesMap.get(target.key);
                 if (detail && stored) {
-                  if (detail.title && (!stored.title || stored.title === "Anunț" || stored.title.endsWith("...") || stored.title.endsWith("…") || detail.title.length > stored.title.length)) {
+                  if (
+                    detail.title &&
+                    (!stored.title ||
+                      stored.title === "Anunț" ||
+                      stored.title.endsWith("...") ||
+                      stored.title.endsWith("…") ||
+                      detail.title.length > stored.title.length)
+                  ) {
                     stored.title = detail.title;
                   }
                   if (detail.desc && !isGenericOrEmptyDescription(detail.desc)) {
                     stored.description = detail.desc;
                     if (isExcludedListing(stored)) {
                       savedProfilesMap.delete(target.key);
+                      pageDirtyKeys.delete(target.key);
+                      pageDeletedKeys.add(target.key);
                       this.state.stats.adsExcluded++;
                       pageExcluded++;
                       this.state.stats.adsAdded = Math.max(0, this.state.stats.adsAdded - 1);
@@ -4610,25 +4987,39 @@ async function startServer() {
                     stored.images = detail.images;
                     stored.image = detail.images[0];
                   }
-                  if (detail.location && (!stored.location || stored.location === "România" || (!stored.location.includes("Sector") && detail.location.includes("Sector")))) {
+                  if (
+                    detail.location &&
+                    (!stored.location ||
+                      stored.location === "România" ||
+                      (!stored.location.includes("Sector") && detail.location.includes("Sector")))
+                  ) {
                     stored.location = detail.location;
                   }
                   if (detail.date) stored.date = detail.date;
+                  pageDirtyKeys.add(target.key);
                 }
               } catch {}
             }
 
-            persistSavedProfiles();
+            persistSavedProfiles(Array.from(pageDirtyKeys), Array.from(pageDeletedKeys));
             this.persistState();
 
-            this.log(`Pagina ${page}/${maxPages}: +${pageAdded} noi, ${pageUpdated} actualizate, ${pageExcluded} excluse (trans/femei). Total în DB: ${savedProfilesMap.size}/${MAX_DATABASE_PROFILES}.`, "info");
+            this.log(
+              `Pagina ${page}/${maxPages}: +${pageAdded} noi, ${pageUpdated} actualizate, ${pageExcluded} excluse (trans/femei). Total în DB: ${savedProfilesMap.size}/${MAX_DATABASE_PROFILES}.`,
+              "info"
+            );
           }
 
           this.state.status = "idle";
           this.state.lastRunFinished = Date.now();
-          this.state.nextRunScheduled = Date.now() + CRAWLER_WEEK_MS; // Exactly 7 days from now
-          this.state.currentStatusMessage = `Scanare finalizată. DB are ${savedProfilesMap.size}/${MAX_DATABASE_PROFILES} anunțuri. Următoarea scanare: ${new Date(this.state.nextRunScheduled).toLocaleDateString('ro-RO')}.`;
-          this.log(`Scanare finalizată cu succes! Adăugate: ${this.state.stats.adsAdded}, Actualizate: ${this.state.stats.adsUpdated}, Excluse: ${this.state.stats.adsExcluded}. Următoarea rulare automată este programată peste 7 zile.`, "success");
+          this.state.nextRunScheduled = Date.now() + CRAWLER_WEEK_MS;
+          this.state.currentStatusMessage = `Scanare finalizată. DB are ${savedProfilesMap.size}/${MAX_DATABASE_PROFILES} anunțuri. Următoarea scanare: ${new Date(
+            this.state.nextRunScheduled
+          ).toLocaleDateString("ro-RO")}.`;
+          this.log(
+            `Scanare finalizată cu succes! Adăugate: ${this.state.stats.adsAdded}, Actualizate: ${this.state.stats.adsUpdated}, Excluse: ${this.state.stats.adsExcluded}. Următoarea rulare automată este programată peste 7 zile.`,
+            "success"
+          );
         } catch (err: any) {
           this.log(`Eroare în timpul scanării: ${err.message}`, "error");
           this.state.status = "idle";
@@ -4636,7 +5027,6 @@ async function startServer() {
         } finally {
           this.isRunning = false;
           this.isPaused = false;
-          persistSavedProfiles();
           this.persistState();
         }
       })();
@@ -4648,25 +5038,28 @@ async function startServer() {
   // ------------------------------------------
   // BURSA CRAWLER API ENDPOINTS
   // ------------------------------------------
-  app.get("/api/crawler/status", (req, res) => {
+  app.get("/api/crawler/status", requireAuth, async (req: AuthRequest, res) => {
     try {
+      await bursaWeeklyCrawler.ensureStateHydrated();
       res.json(bursaWeeklyCrawler.getState());
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
   });
 
-  app.post("/api/crawler/start", (req, res) => {
+  app.post("/api/crawler/start", requireAuth, async (req: AuthRequest, res) => {
     try {
-      bursaWeeklyCrawler.startCrawl(true);
+      await bursaWeeklyCrawler.ensureStateHydrated();
+      void bursaWeeklyCrawler.startCrawl(true);
       res.json({ success: true, message: "Scanare pornită", state: bursaWeeklyCrawler.getState() });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
   });
 
-  app.post("/api/crawler/pause", (req, res) => {
+  app.post("/api/crawler/pause", requireAuth, async (req: AuthRequest, res) => {
     try {
+      await bursaWeeklyCrawler.ensureStateHydrated();
       const paused = bursaWeeklyCrawler.pause();
       res.json({ success: true, paused, state: bursaWeeklyCrawler.getState() });
     } catch (err: any) {
@@ -4674,8 +5067,9 @@ async function startServer() {
     }
   });
 
-  app.post("/api/crawler/resume", (req, res) => {
+  app.post("/api/crawler/resume", requireAuth, async (req: AuthRequest, res) => {
     try {
+      await bursaWeeklyCrawler.ensureStateHydrated();
       const resumed = bursaWeeklyCrawler.resume();
       res.json({ success: true, resumed, state: bursaWeeklyCrawler.getState() });
     } catch (err: any) {
@@ -4683,8 +5077,9 @@ async function startServer() {
     }
   });
 
-  app.post("/api/crawler/toggle", (req, res) => {
+  app.post("/api/crawler/toggle", requireAuth, async (req: AuthRequest, res) => {
     try {
+      await bursaWeeklyCrawler.ensureStateHydrated();
       const enabled = bursaWeeklyCrawler.toggleEnabled();
       res.json({ success: true, enabled, state: bursaWeeklyCrawler.getState() });
     } catch (err: any) {
@@ -4692,8 +5087,9 @@ async function startServer() {
     }
   });
 
-  app.post("/api/crawler/clear-logs", (req, res) => {
+  app.post("/api/crawler/clear-logs", requireAuth, async (req: AuthRequest, res) => {
     try {
+      await bursaWeeklyCrawler.ensureStateHydrated();
       bursaWeeklyCrawler.clearLogs();
       res.json({ success: true, message: "Jurnal curățat", state: bursaWeeklyCrawler.getState() });
     } catch (err: any) {
@@ -4701,10 +5097,15 @@ async function startServer() {
     }
   });
 
-  app.post("/api/crawler/enrich-descriptions", (req, res) => {
+  app.post("/api/crawler/enrich-descriptions", requireAuth, async (req: AuthRequest, res) => {
     try {
-      bursaWeeklyCrawler.enrichMissingDescriptions();
-      res.json({ success: true, message: "Extragerea descrierilor reale a pornit în fundal.", state: bursaWeeklyCrawler.getState() });
+      await bursaWeeklyCrawler.ensureStateHydrated();
+      void bursaWeeklyCrawler.enrichMissingDescriptions();
+      res.json({
+        success: true,
+        message: "Extragerea descrierilor reale a pornit în fundal.",
+        state: bursaWeeklyCrawler.getState(),
+      });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
@@ -4713,13 +5114,58 @@ async function startServer() {
   // ------------------------------------------
   // VERSIONED BURSA v1 OBSERVATION STORE, SCRAPER & APPROAPE API
   // ------------------------------------------
-  const bursaV1Store = new BursaV1Store(PROFILES_DIR);
+  let bursaV1HydratedFromDb = false;
+  let bursaV1HydrationPromise: Promise<void> | null = null;
+  let bursaV1PersistChain: Promise<void> = Promise.resolve();
+
+  const bursaV1Store = new BursaV1Store(PROFILES_DIR, {
+    onPersist: (snapshot) => {
+      const next = bursaV1PersistChain.then(() => persistBursaV1SnapshotToDb(snapshot));
+      bursaV1PersistChain = next.catch((err) => {
+        console.warn("[BURSA_V1_STORE] PostgreSQL sync error:", err?.message || err);
+      });
+      return next;
+    },
+  });
+
   if (bursaV1Store.getListingsCount() === 0 && savedProfilesMap.size > 0) {
     const seededCount = bursaV1Store.seedFromLegacyProfiles(Array.from(savedProfilesMap.values()));
     if (seededCount > 0) {
-      console.log(`[BURSA_V1_STORE] Seeded ${seededCount} archived Bursa listings from saved_profiles.json.`);
+      console.log(`[BURSA_V1_STORE] Seeded ${seededCount} archived Bursa listings into memory.`);
     }
   }
+
+  async function ensureBursaV1HydratedFromDb(): Promise<void> {
+    await ensureProfilesHydratedFromDb();
+    if (bursaV1HydratedFromDb) return;
+    if (bursaV1HydrationPromise) return bursaV1HydrationPromise;
+
+    bursaV1HydrationPromise = (async () => {
+      const snapshot = await loadBursaV1SnapshotFromDb();
+      if (snapshot.listings.length > 0 || snapshot.runs.length > 0 || snapshot.changes.length > 0) {
+        bursaV1Store.importSnapshot(snapshot);
+        console.log(
+          `[BURSA_V1_STORE] Hydrated ${snapshot.listings.length} listings, ${snapshot.changes.length} changes, ${snapshot.runs.length} runs from PostgreSQL.`
+        );
+      } else {
+        if (bursaV1Store.getListingsCount() === 0 && savedProfilesMap.size > 0) {
+          bursaV1Store.seedFromLegacyProfiles(Array.from(savedProfilesMap.values()));
+        }
+        if (bursaV1Store.getListingsCount() > 0) {
+          await persistBursaV1SnapshotToDb(bursaV1Store.exportSnapshot());
+          console.log(
+            `[BURSA_V1_STORE] Seeded ${bursaV1Store.getListingsCount()} Bursa v1 listings into PostgreSQL.`
+          );
+        }
+      }
+      bursaV1HydratedFromDb = true;
+    })().finally(() => {
+      bursaV1HydrationPromise = null;
+    });
+
+    return bursaV1HydrationPromise;
+  }
+
   const bursaV1Scraper = new BursaScraperService({ store: bursaV1Store });
 
   if (process.env.BURSA_SCHEDULER_ENABLED !== "false") {
@@ -4732,6 +5178,7 @@ async function startServer() {
     createBursaV1Router({
       store: bursaV1Store,
       scraper: bursaV1Scraper,
+      ensureReady: ensureBursaV1HydratedFromDb,
     })
   );
 
@@ -4900,8 +5347,9 @@ async function startServer() {
   // ==========================================
   // Receives a list of phone numbers (max 100), normalizes them, and returns:
   // { results: [ { phone, found: true, city, zone, sourceUrl, seenAt }, { phone, found: false } ] }
-  app.post("/api/locations", requireApiKey, (req, res) => {
+  app.post("/api/locations", requireApiKey, async (req, res) => {
     try {
+      await ensureProfilesHydratedFromDb();
       const { phones } = req.body || {};
 
       if (!Array.isArray(phones)) {
@@ -4954,6 +5402,7 @@ async function startServer() {
   // Returns: { hasChangedLocation, currentLocation, previousLocations }
   app.get(["/api/check-location-change", "/api/profile/check-location"], requireApiKey, async (req, res) => {
     try {
+      await ensureProfilesHydratedFromDb();
       const phone = (req.query.phone || req.query.phoneNumber || req.query.q) as string;
       const expectedLocation = (req.query.current_location || req.query.location || req.query.expected_location || req.query.city) as string;
 
@@ -5017,6 +5466,7 @@ async function startServer() {
   // POST /api/check-location-change - Batch or single phone location change check (protected)
   app.post(["/api/check-location-change", "/api/profile/check-location"], requireApiKey, async (req, res) => {
     try {
+      await ensureProfilesHydratedFromDb();
       const { phone, phoneNumber, location, currentLocation, expectedLocation, phones } = req.body || {};
 
       if (Array.isArray(phones) && phones.length > 0) {
@@ -5106,8 +5556,9 @@ async function startServer() {
   });
 
   // GET /api/location-changes - Overview of all archived profiles with location movements
-  app.get("/api/location-changes", (req, res) => {
+  app.get("/api/location-changes", requireAuth, async (req: AuthRequest, res) => {
     try {
+      await ensureProfilesHydratedFromDb();
       const phoneMap = new Map<string, SavedProfile[]>();
       for (const p of savedProfilesMap.values()) {
         const ph = cleanPhoneDigits(p.revealedPhone) || cleanPhoneDigits(p.phoneNumber);
@@ -5254,8 +5705,8 @@ async function startServer() {
 
   // Catch-all for API routes to prevent falling through to Vite SPA index.html
   app.all(["/api", "/api/*"], (req, res) => {
-    console.warn(`[SERVER] 404 for API route: ${req.method} ${req.url}`);
-    res.status(404).json({ error: `API route not found: ${req.url}` });
+    console.warn(`[SERVER] 404 for API route: ${req.method} ${req.path}`);
+    res.status(404).json({ error: `API route not found: ${req.path}` });
   });
   
   // Vite middleware for development

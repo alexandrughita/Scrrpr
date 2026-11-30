@@ -150,7 +150,7 @@ describe("Bursa v1 Scraper, Store, and Approape API", () => {
     assert.equal(parsed.title, "Elena VIP | Masaj & Relaxare | Ultracentral");
     assert.equal(parsed.description, "Ofer masaj profesionist si companie placuta in Timisoara, zona centrala.");
     assert.deepEqual(parsed.location, {
-      city: "Timisoara",
+      city: "Timișoara",
       county: "Timis",
       raw: "Timisoara, Timis",
     });
@@ -272,7 +272,7 @@ describe("Bursa v1 Scraper, Store, and Approape API", () => {
     assert.equal(res.run.listings_discovered, 4);
     assert.equal(res.run.new_count, 4);
 
-    // Confirm the two listings sharing 0722000111 stayed separate
+    // Confirm the two listings sharing 0722000111 stayed separate, and Bucharest sectors collapse to plain București
     const q = store.queryListings({ page: 1, per_page: 50 });
     assert.equal(q.data.length, 4);
     const ids = new Set(q.data.map((d) => d.source_listing_id));
@@ -280,6 +280,8 @@ describe("Bursa v1 Scraper, Store, and Approape API", () => {
     assert.ok(ids.has("10002"));
     assert.ok(ids.has("10003"));
     assert.ok(ids.has("10004"));
+    assert.equal(q.data.find((d) => d.source_listing_id === "10003")?.location.city, "București");
+    assert.equal(q.data.find((d) => d.source_listing_id === "10004")?.location.city, "Iași");
     assert.ok(visitedUrls.some((u) => u.includes("pagina=2")));
     assert.ok(visitedUrls.some((u) => u.includes("pagina=3")));
   });
@@ -369,7 +371,7 @@ describe("Bursa v1 Scraper, Store, and Approape API", () => {
     assert.equal((locChanges[0].old_value as any).county, "Timis");
     assert.equal((locChanges[0].new_value as any).city, "Cluj-Napoca");
     assert.equal((locChanges[1].old_value as any).raw, "Arad");
-    assert.equal((locChanges[1].new_value as any).city, "Timisoara");
+    assert.equal((locChanges[1].new_value as any).city, "Timișoara");
   });
 
   it("7. marks absent listings inactive after 1 full non-empty sweep, reactivates if seen again, and marks removed on 404/expired", async () => {
@@ -653,7 +655,9 @@ describe("Bursa v1 Scraper, Store, and Approape API", () => {
       assert.match(listJson.generated_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
       assert.deepEqual(listJson.pagination, { page: 1, per_page: 10, total: 1, total_pages: 1 });
       assert.equal(listJson.data[0].source_listing_id, "30001");
-      assert.equal(listJson.data[0].contact.normalized_phone, "0721000001");
+      assert.equal("contact" in listJson.data[0], false);
+      assert.ok(listJson.data[0].changes.every((c: any) => c.field === "location"));
+      assert.ok(listJson.data[0].changes.length <= 10);
       assert.ok(listJson.data[0].changes.some((c: any) => c.field === "location"));
 
       // Filter by updated_since & source_listing_id via X-Api-Key
@@ -697,8 +701,8 @@ describe("Bursa v1 Scraper, Store, and Approape API", () => {
       assert.equal(changesJson.data[0].source_listing_id, "30001");
       assert.equal(changesJson.data[0].new_value.city, "Timisoara");
 
-      // /health exposes scraper status & totals without phone numbers or credentials
-      const healthRes = await fetch(`${baseUrl}/api/v1/bursa/health`, {
+      // /health exposes scraper status & totals without phone numbers or credentials (ignoring query params)
+      const healthRes = await fetch(`${baseUrl}/api/v1/bursa/health?utm_source=chatgpt.com`, {
         headers: { Authorization: "Bearer test-secret-api-key-999" },
       });
       assert.equal(healthRes.status, 200);
@@ -728,6 +732,49 @@ describe("Bursa v1 Scraper, Store, and Approape API", () => {
       assert.equal(unknownSubpathJson.source, "bursa");
       assert.equal(unknownSubpathJson.schema_version, "1.0");
       assert.equal(unknownSubpathJson.error.code, "NOT_FOUND");
+    });
+
+    // POST /scrape triggers authenticated on-demand discovery sweep
+    const onDemandStore = new BursaV1Store(path.join(tmpDir, "scrape"));
+    const onDemandScraper = new BursaScraperService({
+      store: onDemandStore,
+      sleep: async () => {},
+      httpGet: async (url) => {
+        if (url.endsWith("/robots.txt")) return { status: 404, data: "" };
+        return {
+          status: 200,
+          data: wrapPageHtml(
+            makeCardHtml({
+              href: "/cluj/ada/",
+              title: "Ada On Demand",
+              meta: "Cluj-Napoca, Cluj · Escorte",
+              phone: "0729111222",
+              imgSrc: "/uploads/cluj/40001_0.webp",
+            })
+          ),
+        };
+      },
+      config: { baseUrl: "https://bursaplacerilor.com", pageDelayMs: 0, maxRetries: 0 },
+    });
+    const onDemandRouter = createBursaV1Router({
+      store: onDemandStore,
+      scraper: onDemandScraper,
+      getApiKey: () => "test-secret-api-key-999",
+    });
+    await withRouterServer(onDemandRouter, async (baseUrl) => {
+      const unauthScrape = await fetch(`${baseUrl}/api/v1/bursa/scrape`, { method: "POST" });
+      assert.equal(unauthScrape.status, 401);
+
+      const okScrape = await fetch(`${baseUrl}/api/v1/bursa/scrape`, {
+        method: "POST",
+        headers: { Authorization: "Bearer test-secret-api-key-999" },
+      });
+      assert.equal(okScrape.status, 200);
+      const okScrapeJson = await okScrape.json();
+      assert.equal(okScrapeJson.source, BURSA_SOURCE_NAME);
+      assert.equal(okScrapeJson.schema_version, BURSA_SCHEMA_VERSION);
+      assert.equal(okScrapeJson.run.outcome, "success");
+      assert.equal(okScrapeJson.health.data.totals.active, 1);
     });
   });
 

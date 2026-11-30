@@ -105,7 +105,7 @@ export interface BursaHealthSnapshot {
   };
 }
 
-export interface BursaApiListingDTO extends BursaListingRecord {
+export interface BursaApiListingDTO extends Omit<BursaListingRecord, "contact"> {
   changes: BursaChangeEvent[];
 }
 

@@ -47,7 +47,7 @@ export const BursaCrawlerView: React.FC<BursaCrawlerViewProps> = ({
   const isPaused = crawlerState?.status === 'paused';
   const isEnabled = crawlerState?.enabled ?? true;
   const currentCount = crawlerState?.databaseCapacity?.current ?? savedCount;
-  const maxCapacity = crawlerState?.databaseCapacity?.max ?? 5000;
+  const maxCapacity = crawlerState?.databaseCapacity?.max ?? 10000;
   const capacityPercent = crawlerState?.databaseCapacity?.percent ?? Math.min(100, Number(((currentCount / maxCapacity) * 100).toFixed(1)));
 
   return (
@@ -68,7 +68,7 @@ export const BursaCrawlerView: React.FC<BursaCrawlerViewProps> = ({
                 {isRunning ? (
                   <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-black bg-emerald-400 text-black shadow-lg shadow-emerald-500/30 animate-pulse">
                     <span className="w-2.5 h-2.5 rounded-full bg-black"></span>
-                    SCANARE ÎN CURS (PAG. {crawlerState?.currentPage || 1}/{crawlerState?.maxPages || 400})
+                    SCANARE ÎN CURS (PAG. {crawlerState?.currentPage || 1}/{crawlerState?.maxPages || 1200})
                   </span>
                 ) : isPaused ? (
                   <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">
@@ -87,7 +87,7 @@ export const BursaCrawlerView: React.FC<BursaCrawlerViewProps> = ({
                 )}
               </div>
               <p className="text-white/70 text-sm sm:text-base max-w-2xl leading-relaxed">
-                Scanare ciclică la fiecare 7 zile • 1 singur număr de telefon per profil • 0 anunțuri trans/ts • Până la 5.000 anunțuri unice • Protecție anti-blocare (2.2s – 3.5s).
+                Scanare ciclică la fiecare 7 zile • 1 singur număr de telefon per profil • 0 anunțuri trans/ts • Până la 10.000 anunțuri unice • Protecție anti-blocare (2.2s – 3.5s).
               </p>
             </div>
           </div>
@@ -155,7 +155,7 @@ export const BursaCrawlerView: React.FC<BursaCrawlerViewProps> = ({
 
         {/* 3 Metric Cards */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6 pt-8">
-          {/* 5,000 Ads Database Capacity Card */}
+          {/* 10,000 Ads Database Capacity Card */}
           <div className="p-6 rounded-3xl bg-black/50 border border-emerald-500/20 flex flex-col justify-between">
             <div>
               <div className="flex items-center justify-between mb-3">
@@ -183,7 +183,7 @@ export const BursaCrawlerView: React.FC<BursaCrawlerViewProps> = ({
               </div>
             </div>
             <p className="text-xs text-white/50 mt-4 leading-relaxed">
-              Baza este limitată strict la cele mai proaspete 5.000 de anunțuri unice. Dacă se depășește limita, anunțurile vechi sunt curățate automat.
+              Baza este limitată strict la cele mai proaspete 10.000 de anunțuri unice. Dacă se depășește limita, anunțurile vechi sunt curățate automat.
             </p>
           </div>
 
@@ -277,7 +277,7 @@ export const BursaCrawlerView: React.FC<BursaCrawlerViewProps> = ({
             <div className="w-full bg-black/60 rounded-full h-2.5 overflow-hidden border border-white/5">
               <div 
                 className="bg-emerald-400 h-full rounded-full transition-all duration-300"
-                style={{ width: `${Math.min(100, Math.max(3, ((crawlerState?.currentPage || 1) / (crawlerState?.maxPages || 400)) * 100))}%` }}
+                style={{ width: `${Math.min(100, Math.max(3, ((crawlerState?.currentPage || 1) / (crawlerState?.maxPages || 1200)) * 100))}%` }}
               />
             </div>
           </div>

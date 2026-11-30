@@ -26,6 +26,7 @@ export interface BursaRouterOptions {
   store: BursaV1Store;
   scraper: BursaScraperService;
   getApiKey?: () => string;
+  ensureReady?: () => Promise<void>;
 }
 
 function makeErrorEnvelope(code: string, message: string, generatedAt = new Date().toISOString()): BursaApiErrorEnvelope {
@@ -101,7 +102,7 @@ export function createBursaV1Router(options: BursaRouterOptions): express.Router
   };
 
   // Strict server-to-server API key authentication for all /api/v1/bursa/* endpoints
-  router.use((req, res, next) => {
+  router.use(async (req, res, next) => {
     const expectedKey = resolveExpectedApiKey();
     if (!expectedKey) {
       return res
@@ -134,6 +135,16 @@ export function createBursaV1Router(options: BursaRouterOptions): express.Router
         .json(makeErrorEnvelope("UNAUTHORIZED", "Missing or invalid API key"));
     }
 
+    if (options.ensureReady) {
+      try {
+        await options.ensureReady();
+      } catch (err) {
+        return res
+          .status(500)
+          .json(makeErrorEnvelope("INTERNAL_ERROR", sanitizeErrorMessage(err)));
+      }
+    }
+
     next();
   });
 
@@ -143,12 +154,9 @@ export function createBursaV1Router(options: BursaRouterOptions): express.Router
     try {
       const result = await options.scraper.runDiscoverySweep();
       if (!result.started) {
-        return res.status(409).json({
-          source: BURSA_SOURCE_NAME,
-          schema_version: BURSA_SCHEMA_VERSION,
-          generated_at: new Date().toISOString(),
-          error: { code: "RUN_IN_PROGRESS", message: "A Bursa discovery sweep is already running" },
-        });
+        return res
+          .status(409)
+          .json(makeErrorEnvelope("RUN_IN_PROGRESS", "A Bursa discovery sweep is already running"));
       }
       return res.json({
         source: BURSA_SOURCE_NAME,
@@ -158,7 +166,9 @@ export function createBursaV1Router(options: BursaRouterOptions): express.Router
         health: options.scraper.getHealth(),
       });
     } catch (err) {
-      return res.status(500).json(makeErrorEnvelope("INTERNAL_ERROR", sanitizeErrorMessage(err)));
+      return res
+        .status(500)
+        .json(makeErrorEnvelope("INTERNAL_ERROR", sanitizeErrorMessage(err)));
     }
   });
 
@@ -197,11 +207,16 @@ export function createBursaV1Router(options: BursaRouterOptions): express.Router
         source_listing_id: getOptionalStringParam(req.query.source_listing_id),
       });
 
+      const sanitizedData = result.data.map((item) => ({
+        ...item,
+        changes: item.changes.filter((c) => c.field === "location").slice(0, 10),
+      }));
+
       return res.json({
         source: BURSA_SOURCE_NAME,
         schema_version: BURSA_SCHEMA_VERSION,
         generated_at: new Date().toISOString(),
-        data: result.data,
+        data: sanitizedData,
         pagination: result.pagination,
       });
     } catch (err) {
@@ -225,7 +240,10 @@ export function createBursaV1Router(options: BursaRouterOptions): express.Router
         source: BURSA_SOURCE_NAME,
         schema_version: BURSA_SCHEMA_VERSION,
         generated_at: new Date().toISOString(),
-        data: listing,
+        data: {
+          ...listing,
+          changes: listing.changes.filter((c) => c.field === "location").slice(0, 10),
+        },
       });
     } catch (err) {
       return res
@@ -314,7 +332,7 @@ export function createBursaV1Router(options: BursaRouterOptions): express.Router
   router.use((req, res) => {
     return res
       .status(404)
-      .json(makeErrorEnvelope("NOT_FOUND", `Endpoint not found: ${req.originalUrl}`));
+      .json(makeErrorEnvelope("NOT_FOUND", `Endpoint not found: ${req.baseUrl}${req.path}`));
   });
 
   return router;

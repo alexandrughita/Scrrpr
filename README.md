@@ -107,13 +107,9 @@ curl -sS \
       "title": "Elena VIP | Masaj & Relaxare",
       "description": "Ofer masaj profesionist si companie placuta in Timisoara, zona centrala.",
       "location": {
-        "city": "Timisoara",
+        "city": "Timișoara",
         "county": "Timis",
         "raw": "Timisoara, Timis"
-      },
-      "contact": {
-        "phone": "0723 111 222",
-        "normalized_phone": "0723111222"
       },
       "published_at": "2026-11-01T09:15:00.000Z",
       "updated_at": "2026-11-14T09:45:00.000Z",

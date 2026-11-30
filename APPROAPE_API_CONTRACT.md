@@ -38,7 +38,7 @@ All `/api/v1/bursa/*` endpoints require server-to-server authentication. Never c
 Scrrprr resolves the expected secret from `process.env.BURSA_API_KEY`, falling back to `process.env.API_KEY`, and verifies tokens using constant-time comparison (`crypto.timingSafeEqual`).
 
 **Contact data handling:**
-- Publicly displayed phone numbers (`contact.phone` and `contact.normalized_phone`) are strictly restricted behind API key authentication.
+- Contact data (phone numbers) is intentionally omitted from `/api/v1/bursa/listings` and `/api/v1/bursa/listings/:id` responses.
 - Phone numbers are redacted from application logs and error responses, and are never included in `/api/v1/bursa/health`.
 - Retain only information that can lawfully be collected and processed.
 
@@ -91,8 +91,7 @@ Returns paginated Bursa listings ordered by `last_updated_at DESC, first_seen_at
 | `source_url` | `string` | No | Canonical listing URL |
 | `title` | `string \| null` | Yes | Untruncated listing title |
 | `description` | `string \| null` | Yes | Extracted listing description (`null` if missing, `""` if explicitly empty) |
-| `location` | `object` | No | Structured location object: `{ city: string \| null, county: string \| null, raw: string \| null }` |
-| `contact` | `object` | No | Public contact object: `{ phone: string \| null, normalized_phone: string \| null }` (`normalized_phone` in `07xxxxxxxx` format where applicable) |
+| `location` | `object` | No | Structured location object: `{ city: string \| null, county: string \| null, raw: string \| null }` (`city` uses plain Romanian city names e.g. `"București"`, `"Iași"`, `"Timișoara"`) |
 | `published_at` | `string \| null` | Yes | Upstream publication timestamp in UTC ISO 8601 |
 | `updated_at` | `string \| null` | Yes | Upstream modified timestamp in UTC ISO 8601 |
 | `status` | `BursaListingStatus` | No | `"active" \| "inactive" \| "removed" \| "unknown"` |
@@ -100,7 +99,7 @@ Returns paginated Bursa listings ordered by `last_updated_at DESC, first_seen_at
 | `last_seen_at` | `string \| null` | Yes | Most recent timestamp when listing was observed alive (`null` only if never seen active) |
 | `last_checked_at` | `string` | No | Most recent check timestamp (UTC ISO 8601) |
 | `last_updated_at` | `string` | No | Timestamp of most recent observed change or initial creation (UTC ISO 8601) |
-| `changes` | `BursaChangeEvent[]` | No | Historical append-only change events for this listing |
+| `changes` | `BursaChangeEvent[]` | No | Up to 10 most recent `"location"` change events for this listing |
 
 #### Pagination Object (`BursaApiPagination`)
 ```json
@@ -126,13 +125,9 @@ Returns paginated Bursa listings ordered by `last_updated_at DESC, first_seen_at
       "title": "Elena VIP | Masaj & Relaxare",
       "description": "Ofer masaj profesionist si companie placuta in Timisoara, zona centrala.",
       "location": {
-        "city": "Timisoara",
+        "city": "Timișoara",
         "county": "Timis",
         "raw": "Timisoara, Timis"
-      },
-      "contact": {
-        "phone": "0723 111 222",
-        "normalized_phone": "0723111222"
       },
       "published_at": "2026-11-01T09:15:00.000Z",
       "updated_at": "2026-11-14T09:45:00.000Z",
@@ -153,7 +148,7 @@ Returns paginated Bursa listings ordered by `last_updated_at DESC, first_seen_at
             "raw": "Arad"
           },
           "new_value": {
-            "city": "Timisoara",
+            "city": "Timișoara",
             "county": "Timis",
             "raw": "Timisoara, Timis"
           },
@@ -190,13 +185,9 @@ Fetches a single listing observation by either its internal `id` (`bursa_...`) o
     "title": "Elena VIP | Masaj & Relaxare",
     "description": "Ofer masaj profesionist si companie placuta in Timisoara, zona centrala.",
     "location": {
-      "city": "Timisoara",
+      "city": "Timișoara",
       "county": "Timis",
       "raw": "Timisoara, Timis"
-    },
-    "contact": {
-      "phone": "0723 111 222",
-      "normalized_phone": "0723111222"
     },
     "published_at": "2026-11-01T09:15:00.000Z",
     "updated_at": "2026-11-14T09:45:00.000Z",

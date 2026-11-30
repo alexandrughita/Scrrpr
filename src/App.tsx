@@ -4,9 +4,11 @@ import {
   Camera, Download, Copy, Check, RefreshCcw, Bookmark, BookmarkCheck, Database, 
   Trash2, ArrowUpRight, Sparkles, Filter, ShieldCheck, AlertCircle, Clock, 
   Calendar, Eye, FileText, ArrowLeft, PhoneCall, Activity, Play, Pause, 
-  Terminal, CheckCircle2, Zap
+  Terminal, CheckCircle2, Zap, LogIn, LogOut
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { auth, googleAuthProvider } from './lib/firebase';
 import { SavedProfilesView } from './SavedProfilesView';
 import { BursaCrawlerView } from './BursaCrawlerView';
 
@@ -635,13 +637,85 @@ export default function App() {
     } catch {}
   };
 
+  // Firebase Auth State
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(true);
+  const [authSigningIn, setAuthSigningIn] = useState<boolean>(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setAuthUser(user);
+      setAuthLoading(false);
+      if (user) {
+        setAuthError(null);
+      } else {
+        setCrawlerState(null);
+        setSavedProfiles([]);
+        setSavedCount(0);
+        setSavedLinksSet(new Set());
+      }
+    });
+    return () => unsubscribe();
+  }, []);
+
+  const authFetch = React.useCallback(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      return new Response(JSON.stringify({ error: 'Authentication required' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    const token = await currentUser.getIdToken();
+    const headers = new Headers(init.headers);
+    headers.set('Authorization', `Bearer ${token}`);
+    const response = await fetch(input, { ...init, headers });
+    if (response.status === 401) {
+      try {
+        const freshToken = await currentUser.getIdToken(true);
+        headers.set('Authorization', `Bearer ${freshToken}`);
+        return await fetch(input, { ...init, headers });
+      } catch {
+        return response;
+      }
+    }
+    return response;
+  }, []);
+
+  const handleSignInWithGoogle = async () => {
+    setAuthSigningIn(true);
+    setAuthError(null);
+    try {
+      await signInWithPopup(auth, googleAuthProvider);
+    } catch (err: any) {
+      const code = err?.code || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setAuthError('Autentificarea a fost anulată. Încearcă din nou.');
+      } else {
+        setAuthError(err?.message || 'Autentificarea cu Google a eșuat.');
+      }
+    } finally {
+      setAuthSigningIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await signOut(auth);
+    } catch (err) {
+      console.warn('Sign out error:', err);
+    }
+  };
+
   // Crawler State & Actions in App
   const [crawlerState, setCrawlerState] = useState<any>(null);
   const [crawlerActionLoading, setCrawlerActionLoading] = useState<boolean>(false);
 
   const fetchCrawlerStatus = React.useCallback(async () => {
+    if (!auth.currentUser) return;
     try {
-      const res = await fetch("/api/crawler/status");
+      const res = await authFetch("/api/crawler/status");
       if (res.ok) {
         const data = await res.json();
         setCrawlerState(data);
@@ -649,20 +723,21 @@ export default function App() {
     } catch (e) {
       console.warn("Failed to fetch crawler status", e);
     }
-  }, []);
+  }, [authFetch]);
 
   useEffect(() => {
+    if (!authUser) return;
     fetchCrawlerStatus();
     const interval = setInterval(() => {
       fetchCrawlerStatus();
     }, crawlerState?.status === 'running' ? 2500 : 10000);
     return () => clearInterval(interval);
-  }, [fetchCrawlerStatus, crawlerState?.status]);
+  }, [authUser, fetchCrawlerStatus, crawlerState?.status]);
 
   const handleStartCrawler = async () => {
     setCrawlerActionLoading(true);
     try {
-      const res = await fetch("/api/crawler/start", { method: "POST" });
+      const res = await authFetch("/api/crawler/start", { method: "POST" });
       const data = await res.json();
       if (data.state) setCrawlerState(data.state);
       fetchSavedProfiles();
@@ -676,7 +751,7 @@ export default function App() {
   const handlePauseCrawler = async () => {
     setCrawlerActionLoading(true);
     try {
-      const res = await fetch("/api/crawler/pause", { method: "POST" });
+      const res = await authFetch("/api/crawler/pause", { method: "POST" });
       const data = await res.json();
       if (data.state) setCrawlerState(data.state);
     } catch (e) {
@@ -689,7 +764,7 @@ export default function App() {
   const handleResumeCrawler = async () => {
     setCrawlerActionLoading(true);
     try {
-      const res = await fetch("/api/crawler/resume", { method: "POST" });
+      const res = await authFetch("/api/crawler/resume", { method: "POST" });
       const data = await res.json();
       if (data.state) setCrawlerState(data.state);
     } catch (e) {
@@ -702,7 +777,7 @@ export default function App() {
   const handleToggleCrawler = async () => {
     setCrawlerActionLoading(true);
     try {
-      const res = await fetch("/api/crawler/toggle", { method: "POST" });
+      const res = await authFetch("/api/crawler/toggle", { method: "POST" });
       const data = await res.json();
       if (data.state) setCrawlerState(data.state);
     } catch (e) {
@@ -714,7 +789,7 @@ export default function App() {
 
   const handleClearCrawlerLogs = async () => {
     try {
-      const res = await fetch("/api/crawler/clear-logs", { method: "POST" });
+      const res = await authFetch("/api/crawler/clear-logs", { method: "POST" });
       const data = await res.json();
       if (data.state) setCrawlerState(data.state);
     } catch (e) {
@@ -872,6 +947,7 @@ export default function App() {
   };
 
   const fetchSavedProfiles = async (phoneFilter?: string, textFilter?: string) => {
+    if (!auth.currentUser) return;
     setLoadingSaved(true);
     try {
       const p = phoneFilter !== undefined ? phoneFilter : phoneSearchQuery;
@@ -880,7 +956,7 @@ export default function App() {
       if (p && p.trim()) url += `&phone=${encodeURIComponent(p.trim())}`;
       if (q && q.trim()) url += `&q=${encodeURIComponent(q.trim())}`;
 
-      const res = await fetch(url);
+      const res = await authFetch(url);
       if (res.ok) {
         const data = await res.json();
         const rawProfiles: SavedProfile[] = (data.profiles || []).map((p: any) => ({
@@ -916,8 +992,9 @@ export default function App() {
   };
 
   useEffect(() => {
+    if (!authUser) return;
     fetchSavedProfiles();
-  }, [savedStatusFilter, savedSourceFilter]);
+  }, [authUser, savedStatusFilter, savedSourceFilter]);
 
   // Save autoSave preference
   useEffect(() => {
@@ -928,7 +1005,7 @@ export default function App() {
 
   const handleSaveListing = async (listing: Listing, customMessage?: string) => {
     try {
-      const res = await fetch('/api/save-profiles', {
+      const res = await authFetch('/api/save-profiles', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ profile: listing })
@@ -968,9 +1045,9 @@ export default function App() {
   };
 
   const autoSaveIfHasImageAndPhone = async (item: Listing) => {
-    if (!item || !isProfileCompleteWithImageAndPhone(item)) return;
+    if (!item || !isProfileCompleteWithImageAndPhone(item) || !auth.currentUser) return;
     try {
-      const res = await fetch('/api/save-profiles', {
+      const res = await authFetch('/api/save-profiles', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ profile: item })
@@ -996,7 +1073,7 @@ export default function App() {
   const handleSaveAllListings = async () => {
     if (listings.length === 0) return;
     try {
-      const res = await fetch('/api/save-profiles', {
+      const res = await authFetch('/api/save-profiles', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ profiles: listings })
@@ -1027,7 +1104,7 @@ export default function App() {
   const handleUpdateProfileToLatest = async (profile: SavedProfile) => {
     setUpdatingProfileId(profile.id);
     try {
-      const res = await fetch('/api/update-profile', {
+      const res = await authFetch('/api/update-profile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: profile.link, id: profile.id })
@@ -1072,7 +1149,7 @@ export default function App() {
 
   const handleDeleteSavedProfile = async (id: string) => {
     try {
-      const res = await fetch(`/api/saved-profiles/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const res = await authFetch(`/api/saved-profiles/${encodeURIComponent(id)}`, { method: 'DELETE' });
       if (res.ok) {
         setSavedProfiles(prev => prev.filter(p => p.id !== id && normalizeLink(p.link) !== normalizeLink(id)));
         setSavedCount(prev => Math.max(0, prev - 1));
@@ -1087,7 +1164,7 @@ export default function App() {
 
   const handleSaveProfileNote = async (id: string, notes: string) => {
     try {
-      const res = await fetch('/api/update-profile', {
+      const res = await authFetch('/api/update-profile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id, notes, onlyNotes: true })
@@ -1102,7 +1179,7 @@ export default function App() {
 
   const handleClearArchive = async () => {
     try {
-      const res = await fetch('/api/saved-profiles', {
+      const res = await authFetch('/api/saved-profiles', {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ clearAll: true })
@@ -1309,8 +1386,8 @@ export default function App() {
         // Save profiles that have both an image and phone, or all if auto-save is enabled
         const completeListings = uniqueListings.filter(isProfileCompleteWithImageAndPhone);
         const toSave = autoSaveEnabled ? uniqueListings : completeListings;
-        if (toSave.length > 0) {
-          fetch('/api/save-profiles', {
+        if (toSave.length > 0 && auth.currentUser) {
+          authFetch('/api/save-profiles', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ profiles: toSave })
@@ -2152,6 +2229,22 @@ If none found, return 'None'.`;
           <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,_var(--tw-gradient-stops))] from-emerald-500/10 via-transparent to-transparent opacity-60" />
           <div className="absolute inset-0 bg-[radial-gradient(circle_at_top,_var(--tw-gradient-stops))] from-cyan-500/5 via-[#0a0a0a] to-[#0a0a0a] opacity-80" />
         </div>
+
+        {authUser && (
+          <div className="absolute top-4 right-4 z-30 flex items-center gap-2.5 bg-white/5 border border-white/10 rounded-xl px-3.5 py-2 backdrop-blur-md">
+            <span className="text-xs text-white/70 font-medium truncate max-w-[180px] sm:max-w-[240px]">
+              {authUser.email || authUser.displayName}
+            </span>
+            <button
+              onClick={handleSignOut}
+              className="flex items-center gap-1.5 text-xs font-bold text-red-400 hover:text-red-300 bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 px-2.5 py-1 rounded-lg transition-all cursor-pointer"
+              title="Deconectare"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Deconectare</span>
+            </button>
+          </div>
+        )}
         
         <motion.div 
           initial={{ opacity: 0, y: 20 }}
@@ -2166,6 +2259,7 @@ If none found, return 'None'.`;
           </p>
 
           {/* Mode Switcher Tabs */}
+          {authUser && (
           <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
             <button
               onClick={() => handleSetActiveTab('crawler')}
@@ -2218,15 +2312,46 @@ If none found, return 'None'.`;
               <span className={`text-xs px-2.5 py-0.5 rounded-full font-black ${
                 activeTab === 'saved' ? 'bg-black/30 text-black' : 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
               }`}>
-                {savedCount} / 5.000
+                {savedCount} / 10.000
               </span>
             </button>
           </div>
+          )}
         </motion.div>
       </header>
 
       <main className="max-w-7xl mx-auto px-4 py-12 -mt-16 relative z-30">
-        {activeTab === 'crawler' ? (
+        {authLoading ? (
+          <div className="max-w-md mx-auto bg-white/5 backdrop-blur-xl border border-white/10 rounded-3xl p-10 text-center shadow-2xl">
+            <Loader2 className="w-8 h-8 animate-spin text-emerald-400 mx-auto mb-3" />
+            <p className="text-sm text-white/60">Se verifică sesiunea...</p>
+          </div>
+        ) : !authUser ? (
+          <div className="max-w-md mx-auto bg-[#121212] backdrop-blur-xl border border-white/10 rounded-3xl p-8 sm:p-10 text-center shadow-2xl space-y-6">
+            <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center mx-auto">
+              <ShieldCheck className="w-7 h-7 text-emerald-400" />
+            </div>
+            <div className="space-y-2">
+              <h2 className="text-2xl font-bold tracking-tight text-white">Autentificare necesară</h2>
+              <p className="text-sm text-white/60 leading-relaxed">
+                Conectează-te cu contul Google pentru a accesa baza de date, arhiva de anunțuri și auto-crawlerul săptămânal.
+              </p>
+            </div>
+            {authError && (
+              <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-xs text-red-400">
+                {authError}
+              </div>
+            )}
+            <button
+              onClick={handleSignInWithGoogle}
+              disabled={authSigningIn}
+              className="w-full bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-black font-black py-4 px-6 rounded-2xl transition-all flex items-center justify-center gap-2.5 shadow-lg shadow-emerald-500/20 cursor-pointer"
+            >
+              {authSigningIn ? <Loader2 className="w-5 h-5 animate-spin" /> : <LogIn className="w-5 h-5" />}
+              <span>{authSigningIn ? 'Se conectează...' : 'Conectare cu Google'}</span>
+            </button>
+          </div>
+        ) : activeTab === 'crawler' ? (
           <BursaCrawlerView
             crawlerState={crawlerState}
             crawlerActionLoading={crawlerActionLoading}
@@ -2302,7 +2427,7 @@ If none found, return 'None'.`;
                     )}
                   </div>
                   <span className="text-[11px] text-white/50">
-                    Bază de date: <strong className="text-white">{savedCount}</strong> / 5.000 anunțuri • 1 telefon unic per profil • 0 trans/ts
+                    Bază de date: <strong className="text-white">{savedCount}</strong> / 10.000 anunțuri • 1 telefon unic per profil • 0 trans/ts
                   </span>
                 </div>
               </div>

@@ -23,50 +23,93 @@ export class BursaAccessRestrictionError extends Error {
   }
 }
 
-export const ROMANIAN_COUNTIES: Array<{ slug: string; canonical: string; seat: string }> = [
-  { slug: "alba", canonical: "Alba", seat: "Alba Iulia" },
-  { slug: "arad", canonical: "Arad", seat: "Arad" },
-  { slug: "arges", canonical: "Arges", seat: "Pitesti" },
-  { slug: "bacau", canonical: "Bacau", seat: "Bacau" },
-  { slug: "bihor", canonical: "Bihor", seat: "Oradea" },
-  { slug: "bistrita-nasaud", canonical: "Bistrita-Nasaud", seat: "Bistrita" },
-  { slug: "botosani", canonical: "Botosani", seat: "Botosani" },
-  { slug: "braila", canonical: "Braila", seat: "Braila" },
-  { slug: "brasov", canonical: "Brasov", seat: "Brasov" },
-  { slug: "bucuresti", canonical: "Bucuresti", seat: "Bucuresti" },
-  { slug: "buzau", canonical: "Buzau", seat: "Buzau" },
-  { slug: "calarasi", canonical: "Calarasi", seat: "Calarasi" },
-  { slug: "caras-severin", canonical: "Caras-Severin", seat: "Resita" },
-  { slug: "cluj", canonical: "Cluj", seat: "Cluj-Napoca" },
-  { slug: "constanta", canonical: "Constanta", seat: "Constanta" },
-  { slug: "covasna", canonical: "Covasna", seat: "Sfantu Gheorghe" },
-  { slug: "dambovita", canonical: "Dambovita", seat: "Targoviste" },
-  { slug: "dolj", canonical: "Dolj", seat: "Craiova" },
-  { slug: "galati", canonical: "Galati", seat: "Galati" },
-  { slug: "giurgiu", canonical: "Giurgiu", seat: "Giurgiu" },
-  { slug: "gorj", canonical: "Gorj", seat: "Targu Jiu" },
-  { slug: "harghita", canonical: "Harghita", seat: "Miercurea Ciuc" },
-  { slug: "hunedoara", canonical: "Hunedoara", seat: "Deva" },
-  { slug: "ialomita", canonical: "Ialomita", seat: "Slobozia" },
-  { slug: "iasi", canonical: "Iasi", seat: "Iasi" },
-  { slug: "ilfov", canonical: "Ilfov", seat: "Ilfov" },
-  { slug: "maramures", canonical: "Maramures", seat: "Baia Mare" },
-  { slug: "mehedinti", canonical: "Mehedinti", seat: "Drobeta-Turnu Severin" },
-  { slug: "mures", canonical: "Mures", seat: "Targu Mures" },
-  { slug: "neamt", canonical: "Neamt", seat: "Piatra Neamt" },
-  { slug: "olt", canonical: "Olt", seat: "Slatina" },
-  { slug: "prahova", canonical: "Prahova", seat: "Ploiesti" },
-  { slug: "salaj", canonical: "Salaj", seat: "Zalau" },
-  { slug: "satu-mare", canonical: "Satu Mare", seat: "Satu Mare" },
-  { slug: "sibiu", canonical: "Sibiu", seat: "Sibiu" },
-  { slug: "suceava", canonical: "Suceava", seat: "Suceava" },
-  { slug: "teleorman", canonical: "Teleorman", seat: "Alexandria" },
-  { slug: "timis", canonical: "Timis", seat: "Timisoara" },
-  { slug: "tulcea", canonical: "Tulcea", seat: "Tulcea" },
-  { slug: "valcea", canonical: "Valcea", seat: "Ramnicu Valcea" },
-  { slug: "vaslui", canonical: "Vaslui", seat: "Vaslui" },
-  { slug: "vrancea", canonical: "Vrancea", seat: "Focsani" },
+export const ROMANIAN_COUNTIES: Array<{ slug: string; canonical: string; seat: string; seatRo: string }> = [
+  { slug: "alba", canonical: "Alba", seat: "Alba Iulia", seatRo: "Alba Iulia" },
+  { slug: "arad", canonical: "Arad", seat: "Arad", seatRo: "Arad" },
+  { slug: "arges", canonical: "Arges", seat: "Pitesti", seatRo: "Pitești" },
+  { slug: "bacau", canonical: "Bacau", seat: "Bacau", seatRo: "Bacău" },
+  { slug: "bihor", canonical: "Bihor", seat: "Oradea", seatRo: "Oradea" },
+  { slug: "bistrita-nasaud", canonical: "Bistrita-Nasaud", seat: "Bistrita", seatRo: "Bistrița" },
+  { slug: "botosani", canonical: "Botosani", seat: "Botosani", seatRo: "Botoșani" },
+  { slug: "braila", canonical: "Braila", seat: "Braila", seatRo: "Brăila" },
+  { slug: "brasov", canonical: "Brasov", seat: "Brasov", seatRo: "Brașov" },
+  { slug: "bucuresti", canonical: "Bucuresti", seat: "Bucuresti", seatRo: "București" },
+  { slug: "buzau", canonical: "Buzau", seat: "Buzau", seatRo: "Buzău" },
+  { slug: "calarasi", canonical: "Calarasi", seat: "Calarasi", seatRo: "Călărași" },
+  { slug: "caras-severin", canonical: "Caras-Severin", seat: "Resita", seatRo: "Reșița" },
+  { slug: "cluj", canonical: "Cluj", seat: "Cluj-Napoca", seatRo: "Cluj-Napoca" },
+  { slug: "constanta", canonical: "Constanta", seat: "Constanta", seatRo: "Constanța" },
+  { slug: "covasna", canonical: "Covasna", seat: "Sfantu Gheorghe", seatRo: "Sfântu Gheorghe" },
+  { slug: "dambovita", canonical: "Dambovita", seat: "Targoviste", seatRo: "Târgoviște" },
+  { slug: "dolj", canonical: "Dolj", seat: "Craiova", seatRo: "Craiova" },
+  { slug: "galati", canonical: "Galati", seat: "Galati", seatRo: "Galați" },
+  { slug: "giurgiu", canonical: "Giurgiu", seat: "Giurgiu", seatRo: "Giurgiu" },
+  { slug: "gorj", canonical: "Gorj", seat: "Targu Jiu", seatRo: "Târgu Jiu" },
+  { slug: "harghita", canonical: "Harghita", seat: "Miercurea Ciuc", seatRo: "Miercurea Ciuc" },
+  { slug: "hunedoara", canonical: "Hunedoara", seat: "Deva", seatRo: "Deva" },
+  { slug: "ialomita", canonical: "Ialomita", seat: "Slobozia", seatRo: "Slobozia" },
+  { slug: "iasi", canonical: "Iasi", seat: "Iasi", seatRo: "Iași" },
+  { slug: "ilfov", canonical: "Ilfov", seat: "Ilfov", seatRo: "Ilfov" },
+  { slug: "maramures", canonical: "Maramures", seat: "Baia Mare", seatRo: "Baia Mare" },
+  { slug: "mehedinti", canonical: "Mehedinti", seat: "Drobeta-Turnu Severin", seatRo: "Drobeta-Turnu Severin" },
+  { slug: "mures", canonical: "Mures", seat: "Targu Mures", seatRo: "Târgu Mureș" },
+  { slug: "neamt", canonical: "Neamt", seat: "Piatra Neamt", seatRo: "Piatra Neamț" },
+  { slug: "olt", canonical: "Olt", seat: "Slatina", seatRo: "Slatina" },
+  { slug: "prahova", canonical: "Prahova", seat: "Ploiesti", seatRo: "Ploiești" },
+  { slug: "salaj", canonical: "Salaj", seat: "Zalau", seatRo: "Zalău" },
+  { slug: "satu-mare", canonical: "Satu Mare", seat: "Satu Mare", seatRo: "Satu Mare" },
+  { slug: "sibiu", canonical: "Sibiu", seat: "Sibiu", seatRo: "Sibiu" },
+  { slug: "suceava", canonical: "Suceava", seat: "Suceava", seatRo: "Suceava" },
+  { slug: "teleorman", canonical: "Teleorman", seat: "Alexandria", seatRo: "Alexandria" },
+  { slug: "timis", canonical: "Timis", seat: "Timisoara", seatRo: "Timișoara" },
+  { slug: "tulcea", canonical: "Tulcea", seat: "Tulcea", seatRo: "Tulcea" },
+  { slug: "valcea", canonical: "Valcea", seat: "Ramnicu Valcea", seatRo: "Râmnicu Vâlcea" },
+  { slug: "vaslui", canonical: "Vaslui", seat: "Vaslui", seatRo: "Vaslui" },
+  { slug: "vrancea", canonical: "Vrancea", seat: "Focsani", seatRo: "Focșani" },
 ];
+
+const EXTRA_ROMANIAN_CITY_DIACRITICS: Record<string, string> = {
+  "barlad": "Bârlad",
+  "campina": "Câmpina",
+  "campulung": "Câmpulung",
+  "fetesti": "Fetești",
+  "lugoj": "Lugoj",
+  "mangalia": "Mangalia",
+  "medias": "Mediaș",
+  "mioveni": "Mioveni",
+  "otopeni": "Otopeni",
+  "petrosani": "Petroșani",
+  "popesti-leordeni": "Popești-Leordeni",
+  "popesti leordeni": "Popești-Leordeni",
+  "rosiorii de vede": "Roșiorii de Vede",
+  "turnu magurele": "Turnu Măgurele",
+  "voluntari": "Voluntari",
+  "navodari": "Năvodari",
+  "techirghiol": "Techirghiol",
+  "eforie": "Eforie",
+  "sinaia": "Sinaia",
+  "predeal": "Predeal",
+  "sighisoara": "Sighișoara",
+  "odorheiu secuiesc": "Odorheiu Secuiesc",
+  "fagaras": "Făgăraș",
+  "tecuci": "Tecuci",
+  "onesti": "Onești",
+  "moinesti": "Moinești",
+  "campia turzii": "Câmpia Turzii",
+  "dej": "Dej",
+  "turda": "Turda",
+  "carei": "Carei",
+  "radauti": "Rădăuți",
+  "falticeni": "Fălticeni",
+  "roman": "Roman",
+  "husi": "Huși",
+  "pascani": "Pașcani",
+  "caracal": "Caracal",
+  "bailesti": "Băilești",
+  "calafat": "Calafat",
+  "dragasani": "Drăgășani",
+  "curtea de arges": "Curtea de Argeș",
+};
 
 export function stripDiacritics(input: string): string {
   return input
@@ -78,6 +121,33 @@ export function stripDiacritics(input: string): string {
     .replace(/[ȘŞ]/g, "S")
     .replace(/[țţ]/g, "t")
     .replace(/[ȚŢ]/g, "T");
+}
+
+export function normalizeRomanianCityName(rawCity: string | null | undefined): string | null {
+  if (!rawCity) return null;
+  const trimmed = rawCity.replace(/\s+/g, " ").trim();
+  if (!trimmed) return null;
+
+  const asciiLower = stripDiacritics(trimmed).toLowerCase();
+  // Collapse Bucharest sectors and variants to plain "București"
+  if (
+    /^bucuresti(?:\s+sector(?:ul)?\s*[1-6])?$/.test(asciiLower) ||
+    /^sector(?:ul)?\s*[1-6]$/.test(asciiLower)
+  ) {
+    return "București";
+  }
+
+  for (const entry of ROMANIAN_COUNTIES) {
+    if (asciiLower === entry.seat.toLowerCase() || asciiLower === entry.canonical.toLowerCase()) {
+      return entry.seatRo;
+    }
+  }
+
+  if (EXTRA_ROMANIAN_CITY_DIACRITICS[asciiLower]) {
+    return EXTRA_ROMANIAN_CITY_DIACRITICS[asciiLower];
+  }
+
+  return trimmed;
 }
 
 export function sanitizeErrorMessage(err: unknown): string {
@@ -215,7 +285,7 @@ export function extractStructuredLocation(
     const sectorInUrl = parsed.pathname.match(/sector[-_]?([1-6])/i);
     if (sectorInUrl) {
       county = "Bucuresti";
-      city = `Bucuresti Sector ${sectorInUrl[1]}`;
+      city = "București";
     }
   } catch {}
 
@@ -229,7 +299,7 @@ export function extractStructuredLocation(
     const sectorInMeta = raw.match(/sector(?:ul)?\s*([1-6])/i);
     if (sectorInMeta) {
       county = "Bucuresti";
-      city = `Bucuresti Sector ${sectorInMeta[1]}`;
+      city = "București";
     } else {
       const parts = raw
         .split(/[,|]+/)
@@ -240,41 +310,36 @@ export function extractStructuredLocation(
         if (cMatch && !county) {
           county = cMatch.canonical;
         } else if (part && !city && !/^rom[aâ]nia$/i.test(stripDiacritics(part))) {
-          city = stripDiacritics(part);
+          city = normalizeRomanianCityName(part);
         }
       }
       if (!city && county) {
         const cEntry = ROMANIAN_COUNTIES.find((c) => c.canonical === county);
         if (cEntry && parts.length === 1 && stripDiacritics(parts[0]).toLowerCase() === cEntry.seat.toLowerCase()) {
-          city = cEntry.seat;
+          city = cEntry.seatRo;
         }
       }
     }
   }
 
-  // 3. Check title/body for Bucharest sector hints when county is Bucuresti
+  // 3. Check title/body for Bucharest when county is Bucuresti
   if (county === "Bucuresti" && !city) {
-    const sectorMatch = `${title || ""} ${bodyText}`.match(/sector(?:ul)?\s*([1-6])/i);
-    if (sectorMatch) {
-      city = `Bucuresti Sector ${sectorMatch[1]}`;
-    } else {
-      city = "Bucuresti";
-    }
+    city = "București";
   }
 
-  // 4. If county is known (e.g. Timis) and city is still null, check body/title or use county seat only if mentioned or leave city null if unknown
+  // 4. If county is known (e.g. Timis) and city is still null, check body/title or resolve plain seat name
   if (county && !city) {
     const cEntry = ROMANIAN_COUNTIES.find((c) => c.canonical === county);
     if (cEntry) {
       const combinedNorm = stripDiacritics(`${sourceUrl} ${title || ""} ${bodyText}`).toLowerCase();
-      if (combinedNorm.includes(cEntry.seat.toLowerCase())) {
-        city = cEntry.seat;
+      if (combinedNorm.includes(cEntry.seat.toLowerCase()) || rawMetaText) {
+        city = cEntry.seatRo;
       }
     }
   }
 
   return {
-    city: city ? stripDiacritics(city) : null,
+    city: normalizeRomanianCityName(city),
     county: county ? stripDiacritics(county) : null,
     raw: raw === "" ? "" : raw,
   };
