@@ -7,7 +7,7 @@ import {
   Terminal, CheckCircle2, Zap, LogIn, LogOut
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { onAuthStateChanged, signInWithPopup, signInWithRedirect, getRedirectResult, signOut, type User } from 'firebase/auth';
 import { auth, googleAuthProvider } from './lib/firebase';
 import { SavedProfilesView } from './SavedProfilesView';
 import { BursaCrawlerView } from './BursaCrawlerView';
@@ -644,6 +644,11 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
 
   useEffect(() => {
+    getRedirectResult(auth).catch((err: any) => {
+      if (err?.code && err.code !== 'auth/popup-closed-by-user') {
+        setAuthError(err?.message || 'Autentificarea cu Google a eșuat.');
+      }
+    });
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       setAuthUser(user);
       setAuthLoading(false);
@@ -690,7 +695,14 @@ export default function App() {
       await signInWithPopup(auth, googleAuthProvider);
     } catch (err: any) {
       const code = err?.code || '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+        try {
+          await signInWithRedirect(auth, googleAuthProvider);
+          return;
+        } catch (redirectErr: any) {
+          setAuthError(redirectErr?.message || 'Autentificarea cu Google a eșuat.');
+        }
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setAuthError('Autentificarea a fost anulată. Încearcă din nou.');
       } else {
         setAuthError(err?.message || 'Autentificarea cu Google a eșuat.');
@@ -2212,7 +2224,7 @@ If none found, return 'None'.`;
   };
 
   return (
-    <div className="min-h-screen bg-[#0a0a0a] text-white font-sans selection:bg-emerald-500/30">
+    <div className="min-h-screen bg-[#0a0a0a] text-white font-sans selection:bg-emerald-500/30 overflow-x-hidden">
       {isServerOnline === false && (
         <div className="relative z-50 bg-amber-500/10 border-b border-amber-500/20 py-3 px-4 text-center text-sm text-amber-300 flex items-center justify-center gap-2 font-medium backdrop-blur-md">
           <span className="relative flex h-2 w-2">
@@ -2223,53 +2235,56 @@ If none found, return 'None'.`;
         </div>
       )}
       {/* Hero Section */}
-      <header className="relative h-[40vh] flex flex-col items-center justify-center overflow-hidden border-b border-white/10">
-        <div className="absolute inset-0 z-0">
+      <header className="relative pt-4 pb-8 sm:pt-8 sm:pb-12 md:py-14 flex flex-col items-center justify-center border-b border-white/10">
+        <div className="absolute inset-0 z-0 overflow-hidden pointer-events-none">
           <div className="absolute inset-0 bg-gradient-to-b from-transparent to-[#0a0a0a] z-10" />
           <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,_var(--tw-gradient-stops))] from-emerald-500/10 via-transparent to-transparent opacity-60" />
           <div className="absolute inset-0 bg-[radial-gradient(circle_at_top,_var(--tw-gradient-stops))] from-cyan-500/5 via-[#0a0a0a] to-[#0a0a0a] opacity-80" />
         </div>
 
         {authUser && (
-          <div className="absolute top-4 right-4 z-30 flex items-center gap-2.5 bg-white/5 border border-white/10 rounded-xl px-3.5 py-2 backdrop-blur-md">
-            <span className="text-xs text-white/70 font-medium truncate max-w-[180px] sm:max-w-[240px]">
-              {authUser.email || authUser.displayName}
-            </span>
-            <button
-              onClick={handleSignOut}
-              className="flex items-center gap-1.5 text-xs font-bold text-red-400 hover:text-red-300 bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 px-2.5 py-1 rounded-lg transition-all cursor-pointer"
-              title="Deconectare"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Deconectare</span>
-            </button>
+          <div className="w-full max-w-7xl mx-auto px-4 mb-4 sm:mb-2 flex justify-end relative z-30">
+            <div className="flex items-center gap-2.5 bg-white/5 border border-white/10 rounded-xl px-3 py-1.5 backdrop-blur-md">
+              <span className="text-xs text-white/70 font-medium truncate max-w-[160px] sm:max-w-[240px]">
+                {authUser.email || authUser.displayName}
+              </span>
+              <button
+                onClick={handleSignOut}
+                className="flex items-center gap-1.5 text-xs font-bold text-red-400 hover:text-red-300 bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 px-2.5 py-1 rounded-lg transition-all cursor-pointer"
+                title="Deconectare"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Deconectare</span>
+              </button>
+            </div>
           </div>
         )}
         
         <motion.div 
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
-          className="relative z-20 text-center px-4"
+          className="relative z-30 text-center px-4 w-full max-w-5xl mx-auto"
         >
-          <h1 className="text-5xl md:text-7xl font-bold tracking-tighter mb-4 bg-clip-text text-transparent bg-gradient-to-r from-emerald-400 to-cyan-400">
+          <h1 className="text-3xl sm:text-5xl md:text-7xl font-bold tracking-tighter mb-3 sm:mb-4 bg-clip-text text-transparent bg-gradient-to-r from-emerald-400 to-cyan-400">
             PUBLI24 SCRAPER
           </h1>
-          <p className="text-white/60 text-lg md:text-xl max-w-2xl mx-auto font-light">
+          <p className="text-white/60 text-sm sm:text-lg md:text-xl max-w-2xl mx-auto font-light">
             Real-time extraction of listings with <span className="text-emerald-400 font-medium">advanced</span> filtering.
           </p>
 
           {/* Mode Switcher Tabs */}
           {authUser && (
-          <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+          <div className="mt-6 sm:mt-8 flex flex-wrap items-center justify-center gap-2.5 sm:gap-3">
             <button
+              type="button"
               onClick={() => handleSetActiveTab('crawler')}
-              className={`flex items-center gap-2.5 px-6 py-3.5 rounded-2xl font-black text-xs sm:text-sm tracking-wide transition-all cursor-pointer relative ${
+              className={`flex items-center justify-center gap-2 px-4 py-3 sm:px-6 sm:py-3.5 rounded-2xl font-black text-xs sm:text-sm tracking-wide transition-all cursor-pointer relative ${
                 activeTab === 'crawler'
-                  ? 'bg-emerald-500 text-black shadow-lg shadow-emerald-500/30 scale-105 border-2 border-emerald-400'
+                  ? 'bg-emerald-500 text-black shadow-lg shadow-emerald-500/30 sm:scale-105 border-2 border-emerald-400'
                   : 'bg-emerald-950/40 hover:bg-emerald-900/50 text-emerald-300 border border-emerald-500/30'
               }`}
             >
-              <Activity className={`w-4 h-4 ${crawlerState?.status === 'running' ? 'animate-pulse' : ''}`} />
+              <Activity className={`w-4 h-4 shrink-0 ${crawlerState?.status === 'running' ? 'animate-pulse' : ''}`} />
               <span>WEEKLY AUTO-CRAWLER</span>
               {crawlerState?.status === 'running' ? (
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-black bg-black text-emerald-400 animate-pulse">
@@ -2285,29 +2300,31 @@ If none found, return 'None'.`;
             </button>
 
             <button
+              type="button"
               onClick={() => handleSetActiveTab('scraper')}
-              className={`flex items-center gap-2.5 px-6 py-3.5 rounded-2xl font-black text-xs sm:text-sm tracking-wide transition-all cursor-pointer ${
+              className={`flex items-center justify-center gap-2 px-4 py-3 sm:px-6 sm:py-3.5 rounded-2xl font-black text-xs sm:text-sm tracking-wide transition-all cursor-pointer ${
                 activeTab === 'scraper'
-                  ? 'bg-emerald-500 text-black shadow-lg shadow-emerald-500/25 scale-105'
+                  ? 'bg-emerald-500 text-black shadow-lg shadow-emerald-500/25 sm:scale-105'
                   : 'bg-white/5 hover:bg-white/10 text-white/70 hover:text-white border border-white/10'
               }`}
             >
-              <Search className="w-4 h-4" />
+              <Search className="w-4 h-4 shrink-0" />
               <span>LIVE SCRAPER</span>
             </button>
 
             <button
+              type="button"
               onClick={() => {
                 handleSetActiveTab('saved');
                 fetchSavedProfiles();
               }}
-              className={`flex items-center gap-2.5 px-6 py-3.5 rounded-2xl font-black text-xs sm:text-sm tracking-wide transition-all cursor-pointer relative ${
+              className={`flex items-center justify-center gap-2 px-4 py-3 sm:px-6 sm:py-3.5 rounded-2xl font-black text-xs sm:text-sm tracking-wide transition-all cursor-pointer relative ${
                 activeTab === 'saved'
-                  ? 'bg-emerald-500 text-black shadow-lg shadow-emerald-500/25 scale-105'
+                  ? 'bg-emerald-500 text-black shadow-lg shadow-emerald-500/25 sm:scale-105'
                   : 'bg-white/5 hover:bg-white/10 text-white/70 hover:text-white border border-white/10'
               }`}
             >
-              <Database className="w-4 h-4" />
+              <Database className="w-4 h-4 shrink-0" />
               <span>BAZĂ DE DATE & SALVATE</span>
               <span className={`text-xs px-2.5 py-0.5 rounded-full font-black ${
                 activeTab === 'saved' ? 'bg-black/30 text-black' : 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
@@ -2320,7 +2337,7 @@ If none found, return 'None'.`;
         </motion.div>
       </header>
 
-      <main className="max-w-7xl mx-auto px-4 py-12 -mt-16 relative z-30">
+      <main className="max-w-7xl mx-auto px-4 py-6 sm:py-10 relative z-20">
         {authLoading ? (
           <div className="max-w-md mx-auto bg-white/5 backdrop-blur-xl border border-white/10 rounded-3xl p-10 text-center shadow-2xl">
             <Loader2 className="w-8 h-8 animate-spin text-emerald-400 mx-auto mb-3" />
