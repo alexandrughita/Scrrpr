@@ -4757,15 +4757,22 @@ async function startServer() {
         return;
       }
 
-      await this.ensureStateHydrated();
+      if (!this.stateHydratedFromDb) {
+        await this.ensureStateHydrated();
+      }
 
+      const prevStatus = this.state.status;
       this.isRunning = true;
       this.isPaused = false;
       this.state.status = "running";
       this.state.lastRunStarted = Date.now();
 
       const maxPages = this.state.maxPages || 1200;
-      if (!this.state.currentPage || this.state.currentPage >= maxPages) {
+      if (
+        !this.state.currentPage ||
+        this.state.currentPage >= maxPages ||
+        (isManual && prevStatus !== "paused")
+      ) {
         this.state.currentPage = 1;
         this.state.stats = {
           totalPagesScanned: 0,
@@ -4783,7 +4790,7 @@ async function startServer() {
       this.state.currentStatusMessage = `Scanare în curs: Pagina ${this.state.currentPage} din ${maxPages} (Anti-Block activ)...`;
       this.persistState();
 
-      (async () => {
+      void (async () => {
         try {
           let emptyPagesCount = 0;
           const startPage = this.state.currentPage || 1;
@@ -4795,14 +4802,6 @@ async function startServer() {
               this.persistState();
               this.isRunning = false;
               return;
-            }
-
-            if (savedProfilesMap.size >= MAX_DATABASE_PROFILES) {
-              this.log(
-                `Baza de date a atins capacitatea maximă de ${MAX_DATABASE_PROFILES} anunțuri. Finalizare ciclu scanare.`,
-                "success"
-              );
-              break;
             }
 
             this.state.currentPage = page;
@@ -4897,10 +4896,6 @@ async function startServer() {
                   pageUpdated++;
                   continue;
                 }
-              }
-
-              if (savedProfilesMap.size >= MAX_DATABASE_PROFILES) {
-                continue;
               }
 
               const now = Date.now();
@@ -5001,6 +4996,11 @@ async function startServer() {
               } catch {}
             }
 
+            const prunedKeys = enforceMaxProfilesCapacity();
+            for (const pk of prunedKeys) {
+              pageDirtyKeys.delete(pk);
+              pageDeletedKeys.add(pk);
+            }
             persistSavedProfiles(Array.from(pageDirtyKeys), Array.from(pageDeletedKeys));
             this.persistState();
 
@@ -5011,6 +5011,7 @@ async function startServer() {
           }
 
           this.state.status = "idle";
+          this.state.currentPage = 1;
           this.state.lastRunFinished = Date.now();
           this.state.nextRunScheduled = Date.now() + CRAWLER_WEEK_MS;
           this.state.currentStatusMessage = `Scanare finalizată. DB are ${savedProfilesMap.size}/${MAX_DATABASE_PROFILES} anunțuri. Următoarea scanare: ${new Date(
@@ -5050,7 +5051,7 @@ async function startServer() {
   app.post("/api/crawler/start", requireAuth, async (req: AuthRequest, res) => {
     try {
       await bursaWeeklyCrawler.ensureStateHydrated();
-      void bursaWeeklyCrawler.startCrawl(true);
+      await bursaWeeklyCrawler.startCrawl(true);
       res.json({ success: true, message: "Scanare pornită", state: bursaWeeklyCrawler.getState() });
     } catch (err: any) {
       res.status(500).json({ error: err.message });

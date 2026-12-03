@@ -32,6 +32,14 @@ interface SavedProfilesViewProps {
   onNextImage: (id: string) => void;
   onPrevImage: (id: string) => void;
   onDownloadImage: (url: string, name: string) => void;
+  crawlerState: any;
+  crawlerActionLoading: boolean;
+  onStartCrawler: () => void;
+  onPauseCrawler: () => void;
+  onResumeCrawler: () => void;
+  onToggleCrawler: () => void;
+  onClearCrawlerLogs: () => void;
+  onEnrichDescriptions: () => void;
 }
 
 export const SavedProfilesView: React.FC<SavedProfilesViewProps> = ({
@@ -57,6 +65,14 @@ export const SavedProfilesView: React.FC<SavedProfilesViewProps> = ({
   onNextImage,
   onPrevImage,
   onDownloadImage,
+  crawlerState,
+  crawlerActionLoading,
+  onStartCrawler: handleStartCrawler,
+  onPauseCrawler: handlePauseCrawler,
+  onResumeCrawler: handleResumeCrawler,
+  onToggleCrawler: handleToggleCrawler,
+  onClearCrawlerLogs: handleClearLogs,
+  onEnrichDescriptions: handleEnrichDescriptions,
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copyingJsonId, setCopyingJsonId] = useState<string | null>(null);
@@ -66,106 +82,7 @@ export const SavedProfilesView: React.FC<SavedProfilesViewProps> = ({
   const [expandedDescId, setExpandedDescId] = useState<string | null>(null);
   const [showLocationChecker, setShowLocationChecker] = useState<boolean>(false);
   const [showCrawlerPanel, setShowCrawlerPanel] = useState<boolean>(true);
-  const [crawlerState, setCrawlerState] = useState<any>(null);
-  const [crawlerActionLoading, setCrawlerActionLoading] = useState<boolean>(false);
   const [showCrawlerLogs, setShowCrawlerLogs] = useState<boolean>(false);
-
-  const fetchCrawlerStatus = React.useCallback(async () => {
-    try {
-      const res = await fetch("/api/crawler/status");
-      if (res.ok) {
-        const data = await res.json();
-        setCrawlerState(data);
-      }
-    } catch (e) {
-      console.warn("Failed to fetch crawler status", e);
-    }
-  }, []);
-
-  React.useEffect(() => {
-    fetchCrawlerStatus();
-    const interval = setInterval(() => {
-      fetchCrawlerStatus();
-    }, (crawlerState?.status === 'running' || crawlerState?.isEnriching) ? 3000 : 15000);
-    return () => clearInterval(interval);
-  }, [fetchCrawlerStatus, crawlerState?.status, crawlerState?.isEnriching]);
-
-  const handleStartCrawler = async () => {
-    setCrawlerActionLoading(true);
-    try {
-      const res = await fetch("/api/crawler/start", { method: "POST" });
-      const data = await res.json();
-      if (data.state) setCrawlerState(data.state);
-      onRefresh();
-    } catch (e) {
-      console.warn("Crawler start error", e);
-    } finally {
-      setCrawlerActionLoading(false);
-    }
-  };
-
-  const handlePauseCrawler = async () => {
-    setCrawlerActionLoading(true);
-    try {
-      const res = await fetch("/api/crawler/pause", { method: "POST" });
-      const data = await res.json();
-      if (data.state) setCrawlerState(data.state);
-    } catch (e) {
-      console.warn("Crawler pause error", e);
-    } finally {
-      setCrawlerActionLoading(false);
-    }
-  };
-
-  const handleResumeCrawler = async () => {
-    setCrawlerActionLoading(true);
-    try {
-      const res = await fetch("/api/crawler/resume", { method: "POST" });
-      const data = await res.json();
-      if (data.state) setCrawlerState(data.state);
-    } catch (e) {
-      console.warn("Crawler resume error", e);
-    } finally {
-      setCrawlerActionLoading(false);
-    }
-  };
-
-  const handleToggleCrawler = async () => {
-    setCrawlerActionLoading(true);
-    try {
-      const res = await fetch("/api/crawler/toggle", { method: "POST" });
-      const data = await res.json();
-      if (data.state) setCrawlerState(data.state);
-    } catch (e) {
-      console.warn("Crawler toggle error", e);
-    } finally {
-      setCrawlerActionLoading(false);
-    }
-  };
-
-  const handleClearLogs = async () => {
-    try {
-      const res = await fetch("/api/crawler/clear-logs", { method: "POST" });
-      const data = await res.json();
-      if (data.state) setCrawlerState(data.state);
-    } catch (e) {
-      console.warn("Crawler clear logs error", e);
-    }
-  };
-
-  const handleEnrichDescriptions = async () => {
-    setCrawlerActionLoading(true);
-    try {
-      const res = await fetch("/api/crawler/enrich-descriptions", { method: "POST" });
-      const data = await res.json();
-      if (data.state) setCrawlerState(data.state);
-      onRefresh();
-    } catch (e) {
-      console.warn("Crawler enrich error", e);
-    } finally {
-      setCrawlerActionLoading(false);
-    }
-  };
 
   const formatCountdown = (targetTs?: number) => {
     if (!targetTs) return 'Nespecificat';

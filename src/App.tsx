@@ -744,7 +744,7 @@ export default function App() {
       fetchCrawlerStatus();
     }, crawlerState?.status === 'running' ? 2500 : 10000);
     return () => clearInterval(interval);
-  }, [authUser, fetchCrawlerStatus, crawlerState?.status]);
+  }, [authUser, fetchCrawlerStatus, crawlerState?.status, crawlerState?.isEnriching]);
 
   const handleStartCrawler = async () => {
     setCrawlerActionLoading(true);
@@ -806,6 +806,20 @@ export default function App() {
       if (data.state) setCrawlerState(data.state);
     } catch (e) {
       console.warn("Crawler clear logs error", e);
+    }
+  };
+
+  const handleEnrichCrawlerDescriptions = async () => {
+    setCrawlerActionLoading(true);
+    try {
+      const res = await authFetch("/api/crawler/enrich-descriptions", { method: "POST" });
+      const data = await res.json();
+      if (data.state) setCrawlerState(data.state);
+      fetchSavedProfiles();
+    } catch (e) {
+      console.warn("Crawler enrich error", e);
+    } finally {
+      setCrawlerActionLoading(false);
     }
   };
 
@@ -2417,6 +2431,14 @@ If none found, return 'None'.`;
             onNextImage={handleNextSavedImage}
             onPrevImage={handlePrevSavedImage}
             onDownloadImage={downloadImage}
+            crawlerState={crawlerState}
+            crawlerActionLoading={crawlerActionLoading}
+            onStartCrawler={handleStartCrawler}
+            onPauseCrawler={handlePauseCrawler}
+            onResumeCrawler={handleResumeCrawler}
+            onToggleCrawler={handleToggleCrawler}
+            onClearCrawlerLogs={handleClearCrawlerLogs}
+            onEnrichDescriptions={handleEnrichCrawlerDescriptions}
           />
         ) : (
           <>
