@@ -47,7 +47,7 @@ export const BursaCrawlerView: React.FC<BursaCrawlerViewProps> = ({
   const isPaused = crawlerState?.status === 'paused';
   const isEnabled = crawlerState?.enabled ?? true;
   const currentCount = crawlerState?.databaseCapacity?.current ?? savedCount;
-  const maxCapacity = crawlerState?.databaseCapacity?.max ?? 10000;
+  const maxCapacity = crawlerState?.databaseCapacity?.max ?? 15000;
   const capacityPercent = crawlerState?.databaseCapacity?.percent ?? Math.min(100, Number(((currentCount / maxCapacity) * 100).toFixed(1)));
 
   return (
@@ -87,7 +87,7 @@ export const BursaCrawlerView: React.FC<BursaCrawlerViewProps> = ({
                 )}
               </div>
               <p className="text-white/70 text-sm sm:text-base max-w-2xl leading-relaxed">
-                Scanare ciclică la fiecare 7 zile • 1 singur număr de telefon per profil • 0 anunțuri trans/ts • Până la 10.000 anunțuri unice • Protecție anti-blocare (2.2s – 3.5s).
+                Scanare ciclică la fiecare 7 zile • 1 singur număr de telefon per profil • 0 anunțuri trans/ts • Până la 15.000 anunțuri unice • Protecție anti-blocare (2.2s – 3.5s).
               </p>
             </div>
           </div>
@@ -155,7 +155,7 @@ export const BursaCrawlerView: React.FC<BursaCrawlerViewProps> = ({
 
         {/* 3 Metric Cards */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6 pt-8">
-          {/* 10,000 Ads Database Capacity Card */}
+          {/* 15,000 Ads Database Capacity Card */}
           <div className="p-6 rounded-3xl bg-black/50 border border-emerald-500/20 flex flex-col justify-between">
             <div>
               <div className="flex items-center justify-between mb-3">
@@ -183,7 +183,7 @@ export const BursaCrawlerView: React.FC<BursaCrawlerViewProps> = ({
               </div>
             </div>
             <p className="text-xs text-white/50 mt-4 leading-relaxed">
-              Baza este limitată strict la cele mai proaspete 10.000 de anunțuri unice. Dacă se depășește limita, anunțurile vechi sunt curățate automat.
+              Baza este limitată strict la cele mai proaspete 15.000 de anunțuri unice. Dacă se depășește limita, anunțurile vechi sunt curățate automat.
             </p>
           </div>
 

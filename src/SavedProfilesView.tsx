@@ -852,7 +852,7 @@ export const SavedProfilesView: React.FC<SavedProfilesViewProps> = ({
                   )}
                 </div>
                 <p className="text-white/60 text-xs sm:text-sm mt-1 max-w-2xl">
-                  Actualizare automată la fiecare 7 zile • 1 număr de telefon per profil • 0 trans / ts • Până la 10.000 anunțuri • Spațiere anti-blocare (2.5s - 4.0s).
+                  Actualizare automată la fiecare 7 zile • 1 număr de telefon per profil • 0 trans / ts • Până la 15.000 anunțuri • Spațiere anti-blocare (2.5s - 4.0s).
                 </p>
               </div>
             </div>
@@ -944,7 +944,7 @@ export const SavedProfilesView: React.FC<SavedProfilesViewProps> = ({
 
           {/* Database Capacity & Schedule Overview */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-6">
-            {/* 10,000 Capacity Meter */}
+            {/* 15,000 Capacity Meter */}
             <div className="p-4 sm:p-5 rounded-2xl bg-black/40 border border-emerald-500/20 flex flex-col justify-between">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-xs font-bold text-white/60 uppercase tracking-wider flex items-center gap-1.5">
@@ -960,17 +960,17 @@ export const SavedProfilesView: React.FC<SavedProfilesViewProps> = ({
                   {(crawlerState?.databaseCapacity?.current || cleanSavedProfiles.length).toLocaleString()}
                 </span>
                 <span className="text-xs font-bold text-white/40">
-                  / {((crawlerState?.databaseCapacity?.max || 10000)).toLocaleString()} anunțuri max
+                  / {((crawlerState?.databaseCapacity?.max || 15000)).toLocaleString()} anunțuri max
                 </span>
               </div>
               <div className="w-full bg-white/10 rounded-full h-2 overflow-hidden">
                 <div 
                   className="bg-gradient-to-r from-emerald-500 to-cyan-400 h-full rounded-full transition-all duration-500"
-                  style={{ width: `${Math.min(100, crawlerState?.databaseCapacity?.percent || (cleanSavedProfiles.length / 10000) * 100)}%` }}
+                  style={{ width: `${Math.min(100, crawlerState?.databaseCapacity?.percent || (cleanSavedProfiles.length / 15000) * 100)}%` }}
                 />
               </div>
               <p className="text-[11px] text-white/40 mt-2">
-                Limita de 10.000 de anunțuri unice păstrează cele mai proaspete profiluri și elimină automat cele mai vechi.
+                Limita de 15.000 de anunțuri unice păstrează cele mai proaspete profiluri și elimină automat cele mai vechi.
               </p>
             </div>
 

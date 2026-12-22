@@ -2343,7 +2343,7 @@ If none found, return 'None'.`;
               <span className={`text-xs px-2.5 py-0.5 rounded-full font-black ${
                 activeTab === 'saved' ? 'bg-black/30 text-black' : 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
               }`}>
-                {savedCount} / 10.000
+                {savedCount} / {(crawlerState?.databaseCapacity?.max ?? 15000).toLocaleString('ro-RO')}
               </span>
             </button>
           </div>
@@ -2466,7 +2466,7 @@ If none found, return 'None'.`;
                     )}
                   </div>
                   <span className="text-[11px] text-white/50">
-                    Bază de date: <strong className="text-white">{savedCount}</strong> / 10.000 anunțuri • 1 telefon unic per profil • 0 trans/ts
+                    Bază de date: <strong className="text-white">{savedCount}</strong> / {(crawlerState?.databaseCapacity?.max ?? 15000).toLocaleString('ro-RO')} anunțuri • 1 telefon unic per profil • 0 trans/ts
                   </span>
                 </div>
               </div>

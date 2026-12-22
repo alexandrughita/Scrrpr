@@ -3594,7 +3594,7 @@ async function startServer() {
   }
 
   const savedProfilesMap = new Map<string, SavedProfile>();
-  const MAX_DATABASE_PROFILES = 10000;
+  const MAX_DATABASE_PROFILES = 15000;
 
   let profilesHydratedFromDb = false;
   let profilesHydrationPromise: Promise<void> | null = null;
@@ -4429,7 +4429,7 @@ async function startServer() {
           {
             timestamp: Date.now(),
             message:
-              "Crawler inițializat: Scanare automată săptămânală activată (la 7 zile, max 10.000 anunțuri, fără trans/ts).",
+              "Crawler inițializat: Scanare automată săptămânală activată (la 7 zile, max 15.000 anunțuri, fără trans/ts).",
             type: "info",
           },
         ],
