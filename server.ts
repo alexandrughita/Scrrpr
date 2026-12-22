@@ -27,6 +27,7 @@ import {
   upsertSavedProfilesInDb,
   type SavedProfileRecord,
 } from "./src/db/profiles.ts";
+import { applyNewerAdLocation, completesLocation, locationSourceLink } from "./src/locationUpdate.ts";
 
 // Lazy initialization of Gemini client to comply with best practices
 let aiClient: GoogleGenAI | null = null;
@@ -3930,6 +3931,7 @@ async function startServer() {
 
       let savedCount = 0;
       const touchedKeys = new Set<string>();
+      const locatedPhones = new Set<string>();
       const now = Date.now();
 
       for (const item of itemsToSave) {
@@ -3950,6 +3952,12 @@ async function startServer() {
           if (phoneConflictKey) {
             const existing = savedProfilesMap.get(phoneConflictKey)!;
             existing.lastUpdatedAt = now;
+            // Before the images are replaced: they hold the number of the archived ad.
+            // Results are newest first, so only a phone's first ad in a batch counts.
+            if (!locatedPhones.has(itemPhone)) {
+              locatedPhones.add(itemPhone);
+              applyNewerAdLocation(existing, item, cityOfLocation, now);
+            }
             if (item.description && item.description.length > (existing.description || "").length) {
               existing.description = item.description;
             }
@@ -4581,13 +4589,8 @@ async function startServer() {
                 existing.image = detail.images[0];
                 changed = true;
               }
-              if (
-                detail.location &&
-                (!existing.location ||
-                  existing.location === "România" ||
-                  (!existing.location.includes("Sector") && detail.location.includes("Sector")))
-              ) {
-                existing.location = detail.location;
+              if (completesLocation(existing.location, detail.location)) {
+                existing.location = detail.location!;
                 changed = true;
               }
 
@@ -4876,12 +4879,8 @@ async function startServer() {
                   const existing = savedProfilesMap.get(existingKey)!;
                   existing.lastUpdatedAt = Date.now();
                   existing.status = "active";
-                  if (
-                    card.location &&
-                    (!existing.location ||
-                      existing.location === "România" ||
-                      (!existing.location.includes("Sector") && card.location.includes("Sector")))
-                  ) {
+                  applyNewerAdLocation(existing, card, cityOfLocation, Date.now());
+                  if (completesLocation(existing.location, card.location)) {
                     existing.location = card.location;
                   }
                   if (card.image && (!existing.images || existing.images.length === 0)) {
@@ -4982,13 +4981,8 @@ async function startServer() {
                     stored.images = detail.images;
                     stored.image = detail.images[0];
                   }
-                  if (
-                    detail.location &&
-                    (!stored.location ||
-                      stored.location === "România" ||
-                      (!stored.location.includes("Sector") && detail.location.includes("Sector")))
-                  ) {
-                    stored.location = detail.location;
+                  if (completesLocation(stored.location, detail.location)) {
+                    stored.location = detail.location!;
                   }
                   if (detail.date) stored.date = detail.date;
                   pageDirtyKeys.add(target.key);
@@ -5322,6 +5316,10 @@ async function startServer() {
     return { city: p0, zone: p1 };
   }
 
+  function cityOfLocation(location: string): string {
+    return parseCityAndZone(location).city || location;
+  }
+
   // ------------------------------------------
   // Archive Lookup Helper
   // ------------------------------------------
@@ -5377,7 +5375,7 @@ async function startServer() {
             found: true,
             city: city || "Locație nespecificată",
             zone: zone || null,
-            sourceUrl: latest.link || latest.id || "",
+            sourceUrl: locationSourceLink(latest) || latest.id || "",
             seenAt: new Date(seenAtMs).toISOString()
           });
         } else {
