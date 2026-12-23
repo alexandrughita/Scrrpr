@@ -8,6 +8,7 @@ interface BursaCrawlerViewProps {
   crawlerState: any;
   crawlerActionLoading: boolean;
   onStartCrawler: () => void;
+  onRestartCrawler: () => void;
   onPauseCrawler: () => void;
   onResumeCrawler: () => void;
   onToggleCrawler: () => void;
@@ -21,6 +22,7 @@ export const BursaCrawlerView: React.FC<BursaCrawlerViewProps> = ({
   crawlerState,
   crawlerActionLoading,
   onStartCrawler,
+  onRestartCrawler,
   onPauseCrawler,
   onResumeCrawler,
   onToggleCrawler,
@@ -120,6 +122,18 @@ export const BursaCrawlerView: React.FC<BursaCrawlerViewProps> = ({
               >
                 <Play className="w-4 h-4 fill-current" />
                 <span>Pornește Scanarea Acum</span>
+              </button>
+            )}
+
+            {/* Idle scans already start from page 1 */}
+            {(isRunning || isPaused) && (
+              <button
+                onClick={onRestartCrawler}
+                disabled={crawlerActionLoading}
+                className="flex items-center gap-2.5 px-5 py-3.5 rounded-2xl bg-white/5 hover:bg-white/10 text-white/80 hover:text-white border border-white/10 text-xs sm:text-sm font-bold transition-all cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCcw className="w-4 h-4 text-emerald-400" />
+                <span>Scanează de la pagina 1</span>
               </button>
             )}
 
