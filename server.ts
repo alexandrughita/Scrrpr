@@ -27,7 +27,8 @@ import {
   upsertSavedProfilesInDb,
   type SavedProfileRecord,
 } from "./src/db/profiles.ts";
-import { applyNewerAdLocation, completesLocation, locationSourceLink } from "./src/locationUpdate.ts";
+import { CrawlPages } from "./src/crawlPages.ts";
+import { applyNewerAdLocation, bursaAdNumber, completesLocation, locationSourceLink } from "./src/locationUpdate.ts";
 
 // Lazy initialization of Gemini client to comply with best practices
 let aiClient: GoogleGenAI | null = null;
@@ -4381,6 +4382,7 @@ async function startServer() {
       adsAdded: number;
       adsUpdated: number;
       adsExcluded: number;
+      newestAdNumber?: number;
     };
     currentStatusMessage: string;
     logs: CrawlerLogEntry[];
@@ -4401,6 +4403,7 @@ async function startServer() {
     private isPaused = false;
     private isRunning = false;
     private isEnriching = false;
+    private restartRequested = false;
     private timerInterval: NodeJS.Timeout | null = null;
     private stateHydratedFromDb = false;
     private stateHydrationPromise: Promise<void> | null = null;
@@ -4503,6 +4506,13 @@ async function startServer() {
       });
 
       return this.stateHydrationPromise;
+    }
+
+    private resetStats() {
+      this.state.stats = {
+        ...this.createDefaultState().stats,
+        newestAdNumber: this.state.stats.newestAdNumber,
+      };
     }
 
     private needsDescriptionBackfill(p: SavedProfile): boolean {
@@ -4743,6 +4753,19 @@ async function startServer() {
       return false;
     }
 
+    /** Starts over from page 1, also while a scan is running or paused. */
+    public async restartFromFirstPage() {
+      if (this.isRunning) {
+        this.restartRequested = true;
+        this.isPaused = false;
+        this.state.status = "running";
+        this.log("Scanarea va fi reluată de la pagina 1.", "info");
+        return;
+      }
+      this.state.status = "idle";
+      await this.startCrawl(true);
+    }
+
     public clearLogs() {
       this.state.logs = [
         {
@@ -4766,6 +4789,7 @@ async function startServer() {
 
       const prevStatus = this.state.status;
       this.isRunning = true;
+      this.restartRequested = false;
       this.isPaused = false;
       this.state.status = "running";
       this.state.lastRunStarted = Date.now();
@@ -4777,13 +4801,7 @@ async function startServer() {
         (isManual && prevStatus !== "paused")
       ) {
         this.state.currentPage = 1;
-        this.state.stats = {
-          totalPagesScanned: 0,
-          totalAdsFound: 0,
-          adsAdded: 0,
-          adsUpdated: 0,
-          adsExcluded: 0,
-        };
+        this.resetStats();
       }
 
       const startMsg = isManual
@@ -4796,9 +4814,23 @@ async function startServer() {
       void (async () => {
         try {
           let emptyPagesCount = 0;
-          const startPage = this.state.currentPage || 1;
+          let pages = new CrawlPages(this.state.currentPage || 1, this.state.stats.newestAdNumber);
+          if (pages.resumesAt) {
+            this.log(
+              `Verificăm întâi anunțurile noi de la pagina 1, apoi continuăm de la pagina ${pages.resumesAt}.`,
+              "info"
+            );
+          }
 
-          for (let page = startPage; page <= maxPages; page++) {
+          for (; pages.page <= maxPages; pages.advance()) {
+            if (this.restartRequested) {
+              this.restartRequested = false;
+              emptyPagesCount = 0;
+              this.resetStats();
+              pages = new CrawlPages(1, this.state.stats.newestAdNumber);
+              this.log("Scanarea a fost reluată de la pagina 1.", "info");
+            }
+            const page = pages.page;
             if (this.isPaused) {
               this.log(`Scanarea a fost oprită temporar la pagina ${page}.`, "warn");
               this.state.status = "paused";
@@ -4807,8 +4839,11 @@ async function startServer() {
               return;
             }
 
-            this.state.currentPage = page;
-            this.state.currentStatusMessage = `Scanare pagina ${page} din ${maxPages} (Spațiere 2.2s - 3.5s anti-block)...`;
+            this.state.currentPage = pages.pageToSave;
+            this.state.stats.newestAdNumber = pages.newestScanned || undefined;
+            this.state.currentStatusMessage = pages.resumesAt
+              ? `Verificare anunțuri noi: pagina ${page}. Apoi continuă de la pagina ${pages.resumesAt} din ${maxPages}...`
+              : `Scanare pagina ${page} din ${maxPages} (Spațiere 2.2s - 3.5s anti-block)...`;
 
             const pageDelay = 2200 + Math.floor(Math.random() * 1300);
             await new Promise((r) => setTimeout(r, pageDelay));
@@ -4845,6 +4880,7 @@ async function startServer() {
               continue;
             } else {
               emptyPagesCount = 0;
+              pages.recordPage(pageResult.cards.map((card) => bursaAdNumber(card.image)));
             }
 
             this.state.stats.totalPagesScanned++;
@@ -5047,6 +5083,16 @@ async function startServer() {
       await bursaWeeklyCrawler.ensureStateHydrated();
       await bursaWeeklyCrawler.startCrawl(true);
       res.json({ success: true, message: "Scanare pornită", state: bursaWeeklyCrawler.getState() });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post("/api/crawler/restart", requireAuth, async (req: AuthRequest, res) => {
+    try {
+      await bursaWeeklyCrawler.ensureStateHydrated();
+      await bursaWeeklyCrawler.restartFromFirstPage();
+      res.json({ success: true, message: "Scanare reluată de la pagina 1", state: bursaWeeklyCrawler.getState() });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }

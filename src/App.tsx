@@ -760,6 +760,19 @@ export default function App() {
     }
   };
 
+  const handleRestartCrawler = async () => {
+    setCrawlerActionLoading(true);
+    try {
+      const res = await authFetch("/api/crawler/restart", { method: "POST" });
+      const data = await res.json();
+      if (data.state) setCrawlerState(data.state);
+    } catch (e) {
+      console.warn("Crawler restart error", e);
+    } finally {
+      setCrawlerActionLoading(false);
+    }
+  };
+
   const handlePauseCrawler = async () => {
     setCrawlerActionLoading(true);
     try {
@@ -2387,6 +2400,7 @@ If none found, return 'None'.`;
             crawlerState={crawlerState}
             crawlerActionLoading={crawlerActionLoading}
             onStartCrawler={handleStartCrawler}
+            onRestartCrawler={handleRestartCrawler}
             onPauseCrawler={handlePauseCrawler}
             onResumeCrawler={handleResumeCrawler}
             onToggleCrawler={handleToggleCrawler}

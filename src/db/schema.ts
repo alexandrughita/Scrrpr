@@ -65,6 +65,8 @@ export interface CrawlerStatsJson {
   adsAdded: number;
   adsUpdated: number;
   adsExcluded: number;
+  /** Newest Bursa ad number the scan has read; see src/crawlPages.ts. */
+  newestAdNumber?: number;
 }
 
 export interface CrawlerLogEntryJson {
